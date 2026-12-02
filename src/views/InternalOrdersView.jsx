@@ -1,12 +1,17 @@
 // src/views/InternalOrdersView.jsx
 import React, { useState } from 'react';
-import { Plus, Eye, Trash2, CheckSquare, Square, FileText, Printer, Download } from 'lucide-react';
+import { Plus, Eye, Trash2, CheckSquare, FileText, Printer } from 'lucide-react';
 import { useTable } from '../hooks/useTable';
 import { SortableHeaderCell } from '../components/SortableHeaderCell';
 import { toast } from 'sonner';
 import { useInventory } from '../context/InventoryContext'; // To access myCompany
 import CustomerSalesReportModal from '../components/CustomerSalesReportModal';
 import { imageToDataUrl } from '../utils/imageDataUrl';
+import InternalCreditModal from '../components/InternalCreditModal';
+import { addInvoiceCredit, internalOrderAmounts, invoiceMonth, summarizeInternalOrders } from '../utils/internalOrders';
+
+const money = value => value.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
+const htmlText = value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
 const InternalOrderModal = ({ order, customers, allSkus, cogs, onClose, onSave }) => {
     // ... (Modal logic unchanged, keeping brevity here but providing full file below)
@@ -79,16 +84,36 @@ const InternalOrderModal = ({ order, customers, allSkus, cogs, onClose, onSave }
 };
 
 const InternalOrdersView = ({ internalOrders, setInternalOrders, invoices, setInvoices, customers, cogs, settings }) => {
-    const { myCompany, companyLogo, skuDescriptions } = useInventory();
+    const { orgKey, myCompany, companyLogo, skuDescriptions, setCustomers } = useInventory();
     const [activeTab, setActiveTab] = useState('list');
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [editingOrder, setEditingOrder] = useState(null);
+    const [creditModalOpen, setCreditModalOpen] = useState(false);
     const [selectedIds, setSelectedIds] = useState(new Set());
     const [reportCustomer, setReportCustomer] = useState('');
-    const [reportEndDate, setReportEndDate] = useState(new Date().toISOString().split('T')[0]);
+    const [reportMonth, setReportMonth] = useState(new Date().toLocaleDateString('en-CA').slice(0, 7));
     const [salesReportCustomer, setSalesReportCustomer] = useState(null);
 
     const allSkus = (settings || []).map(s => s.sku);
+
+    function saveCredit(recipient, fields, invoice) {
+        const customerId = recipient.id ?? Date.now();
+        if (recipient.id == null) {
+            setCustomers(prev => [...prev, { id: customerId, company: recipient.company, isPartner: true, pricingRecords: [] }]);
+        } else if (!recipient.isPartner) {
+            setCustomers(prev => prev.map(customer => customer.id === customerId ? { ...customer, isPartner: true } : customer));
+        }
+        const credit = { id: editingOrder?.id ?? crypto.randomUUID(), type: 'credit', customerId, ...fields, isPaid: false, invoiceId: invoice?.id ?? null };
+        setInternalOrders(prev => editingOrder ? prev.map(order => order.id === credit.id ? credit : order) : [...prev, credit]);
+        if (invoice) {
+            setInvoices(prev => prev.map(item => item.id === invoice.id ? addInvoiceCredit(item, credit) : item));
+        }
+        setReportCustomer(String(customerId));
+        setReportMonth(credit.date.slice(0, 7));
+        setActiveTab('report');
+        setCreditModalOpen(false);
+        toast.success(invoice ? `Credit applied to ${invoice.id}` : 'Credit saved');
+    }
 
     const toggleSelection = (id) => {
         const newSet = new Set(selectedIds);
@@ -106,15 +131,15 @@ const InternalOrdersView = ({ internalOrders, setInternalOrders, invoices, setIn
 
     const tableData = React.useMemo(() => internalOrders.map(o => {
         const cust = customers.find(c => c.id === Number(o.customerId));
-        const rev = o.count * o.price;
-        const profit = rev - (o.count * o.unitCost);
+        const { revenue, profit } = internalOrderAmounts(o);
         const isAmazon = cust?.isAmazon;
         return {
             ...o,
             customerName: cust?.company || 'Unknown',
-            revenue: rev,
+            revenue,
             profit,
-            displaySku: isAmazon && o.fbaShipmentId ? `${o.sku} (FBA: ${o.fbaShipmentId})` : o.sku
+            displaySku: o.type === 'credit' ? ['Credit', o.memo].filter(Boolean).join(' · ') :
+                isAmazon && o.fbaShipmentId ? `${o.sku} (FBA: ${o.fbaShipmentId})` : o.sku
         };
     }), [internalOrders, customers]);
 
@@ -123,39 +148,28 @@ const InternalOrdersView = ({ internalOrders, setInternalOrders, invoices, setIn
     const outstandingOrders = React.useMemo(() => {
         if (!reportCustomer) return [];
         return internalOrders.filter(o => {
-            return Number(o.customerId) === Number(reportCustomer) && !o.isPaid && !o.invoiceId && o.date <= reportEndDate;
+            return Number(o.customerId) === Number(reportCustomer) && !o.isPaid && !o.invoiceId && o.date?.slice(0, 7) === reportMonth;
         });
-    }, [internalOrders, reportCustomer, reportEndDate]);
+    }, [internalOrders, reportCustomer, reportMonth]);
 
-    const outstandingSummary = React.useMemo(() => {
-        const summary = { totalOwed: 0, totalProfit: 0, items: {} };
-        outstandingOrders.forEach(o => {
-            const rev = o.count * o.price;
-            const prof = rev - (o.count * o.unitCost);
-            summary.totalOwed += rev;
-            summary.totalProfit += prof;
-            if (!summary.items[o.sku]) summary.items[o.sku] = { count: 0, revenue: 0, profit: 0, price: o.price };
-            summary.items[o.sku].count += o.count;
-            summary.items[o.sku].revenue += rev;
-            summary.items[o.sku].profit += prof;
-        });
-        return summary;
-    }, [outstandingOrders]);
+    const outstandingSummary = React.useMemo(() => summarizeInternalOrders(outstandingOrders), [outstandingOrders]);
+    const partnerInvoices = invoices.filter(inv => String(inv.customerId) === reportCustomer && Array.isArray(inv.orderIds));
 
     // --- HTML GENERATOR ---
-    const generateInvoiceHTML = async (invoiceId, customerId, lineItems, totalDue, date) => {
+    const generateInvoiceHTML = async (invoiceId, customerId, lineItems, totalDue, date, billingMonth) => {
         const customer = customers.find(c => c.id === Number(customerId));
         const logoDataUrl = await imageToDataUrl(companyLogo);
 
         const rowsHtml = lineItems.map(item => {
-            const desc = skuDescriptions?.[item.sku] || '';
+            const isCredit = item.type === 'credit';
+            const desc = isCredit ? [item.date, item.memo].filter(Boolean).join(' · ') : skuDescriptions?.[item.sku];
             return `
             <tr style="border-bottom: 1px solid #eee;">
-                <td style="padding: 10px;">${item.sku}</td>
-                <td style="padding: 10px;">${desc}</td>
-                <td style="padding: 10px; text-align: right;">${item.count}</td>
-                <td style="padding: 10px; text-align: right;">$${Number(item.price).toFixed(2)}</td>
-                <td style="padding: 10px; text-align: right;">$${item.revenue.toFixed(2)}</td>
+                <td style="padding: 10px;">${htmlText(item.sku)}</td>
+                <td style="padding: 10px;">${htmlText(desc)}</td>
+                <td style="padding: 10px; text-align: right;">${isCredit ? '—' : item.count}</td>
+                <td style="padding: 10px; text-align: right;">${isCredit ? '—' : money(Number(item.price))}</td>
+                <td style="padding: 10px; text-align: right;">${money(item.revenue)}</td>
             </tr>
             `;
         }).join('');
@@ -211,6 +225,7 @@ const InternalOrdersView = ({ internalOrders, setInternalOrders, invoices, setIn
                     <div class="invoice-title">Invoice</div>
                     <div class="meta-row"><span class="meta-label">INVOICE #:</span> <span>${invoiceId}</span></div>
                     <div class="meta-row"><span class="meta-label">DATE:</span> <span>${date}</span></div>
+                    ${billingMonth ? `<div class="meta-row"><span class="meta-label">BILLING MONTH:</span> <span>${htmlText(billingMonth)}</span></div>` : ''}
                 </div>
             </div>
 
@@ -237,14 +252,14 @@ const InternalOrdersView = ({ internalOrders, setInternalOrders, invoices, setIn
             <div class="totals">
                 <div class="totals-box">
                     <div class="total-row final">
-                        <span>Total Due</span>
-                        <span>$${totalDue.toFixed(2)}</span>
+                        <span>${totalDue < 0 ? 'Credit Balance' : 'Total Due'}</span>
+                        <span>${money(Math.abs(totalDue))}</span>
                     </div>
                 </div>
             </div>
 
             <div class="footer">
-                Thank you for your business! Please remit payment within 30 days.
+                Thank you for your business!${totalDue > 0 ? ' Please remit payment within 30 days.' : ''}
             </div>
         </body>
         </html>
@@ -256,14 +271,17 @@ const InternalOrdersView = ({ internalOrders, setInternalOrders, invoices, setIn
 
         const customer = customers.find(c => c.id === Number(reportCustomer));
         const prefix = customer?.invoicePrefix || 'INV-';
-        const invoiceId = `${prefix}${Date.now().toString().slice(-6)}`;
+        let suffix = Date.now() % 1000000;
+        while (invoices.some(inv => inv.id === prefix + String(suffix).padStart(6, '0'))) suffix++;
+        const invoiceId = prefix + String(suffix).padStart(6, '0');
         const date = new Date().toISOString().split('T')[0];
-        const items = Object.entries(outstandingSummary.items).map(([sku, data]) => ({ sku, ...data }));
+        const items = outstandingSummary.items;
 
         const newInvoice = {
             id: invoiceId,
             date,
             customerId: reportCustomer,
+            billingMonth: reportMonth,
             total: outstandingSummary.totalOwed,
             items,
             orderIds: outstandingOrders.map(o => o.id),
@@ -273,18 +291,14 @@ const InternalOrdersView = ({ internalOrders, setInternalOrders, invoices, setIn
         setInvoices(prev => [...prev, newInvoice]);
         setInternalOrders(prev => prev.map(o => outstandingOrders.find(oo => oo.id === o.id) ? { ...o, invoiceId } : o));
 
-        const html = await generateInvoiceHTML(invoiceId, reportCustomer, items, outstandingSummary.totalOwed, date);
-        const printWindow = window.open('', '_blank');
-        printWindow.document.write(html);
-        printWindow.document.close();
-        setTimeout(() => printWindow.print(), 500);
-
         toast.success("Invoice Created");
+        await viewInvoice(newInvoice);
     };
 
     const viewInvoice = async (inv) => {
-        const html = await generateInvoiceHTML(inv.id, inv.customerId, inv.items, inv.total, inv.date);
         const printWindow = window.open('', '_blank');
+        if (!printWindow) return toast.error('Allow pop-ups to view the invoice.');
+        const html = await generateInvoiceHTML(inv.id, inv.customerId, inv.items, inv.total, inv.date, invoiceMonth(inv, internalOrders));
         printWindow.document.write(html);
         printWindow.document.close();
         setTimeout(() => printWindow.print(), 500);
@@ -321,16 +335,21 @@ const InternalOrdersView = ({ internalOrders, setInternalOrders, invoices, setIn
                                 </button>
                             )}
                         </div>
-                        <button onClick={() => { setEditingOrder(null); setIsModalOpen(true); }} className="bg-purple-600 text-white px-4 py-2 rounded hover:bg-purple-700 flex items-center gap-2">
-                            <Plus className="w-4 h-4" /> New Internal Order
-                        </button>
+                        <div className="flex flex-wrap gap-2">
+                            {orgKey === 'lobo' && <button onClick={() => { setEditingOrder(null); setCreditModalOpen(true); }} className="border border-purple-600 text-purple-700 dark:text-purple-300 px-4 py-2 rounded flex items-center gap-2">
+                                <Plus className="w-4 h-4" /> New Credit
+                            </button>}
+                            <button onClick={() => { setEditingOrder(null); setIsModalOpen(true); }} className="bg-purple-600 text-white px-4 py-2 rounded hover:bg-purple-700 flex items-center gap-2">
+                                <Plus className="w-4 h-4" /> New Internal Order
+                            </button>
+                        </div>
                     </div>
                     <div className="overflow-x-auto">
                         <table className="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
                             <thead className="bg-gray-50 dark:bg-gray-700">
                                 <tr>
                                     <th className="px-6 py-3 w-10"><input type="checkbox" onChange={(e) => {
-                                        if (e.target.checked) setSelectedIds(new Set(processedData.map(d => d.id)));
+                                        if (e.target.checked) setSelectedIds(new Set(processedData.filter(row => row.type !== 'credit').map(d => d.id)));
                                         else setSelectedIds(new Set());
                                     }} /></th>
                                     <SortableHeaderCell label="Date" sortKey="date" currentSort={sortConfig} onSort={handleSort} onFilter={handleFilter} filterValue={filters.date} />
@@ -346,7 +365,7 @@ const InternalOrdersView = ({ internalOrders, setInternalOrders, invoices, setIn
                             <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
                                 {processedData.map(row => (
                                     <tr key={row.id} className="hover:bg-gray-50 dark:hover:bg-gray-700">
-                                        <td className="px-6 py-4"><input type="checkbox" checked={selectedIds.has(row.id)} onChange={() => toggleSelection(row.id)} /></td>
+                                        <td className="px-6 py-4"><input type="checkbox" disabled={row.type === 'credit'} checked={selectedIds.has(row.id)} onChange={() => toggleSelection(row.id)} /></td>
                                         <td className="px-6 py-4 text-sm text-gray-900 dark:text-white">{row.date}</td>
                                         <td className="px-6 py-4 text-sm text-gray-600 dark:text-gray-300 font-medium">
                                           <button onClick={() => setSalesReportCustomer(customers.find(c => c.id === Number(row.customerId)))} className="hover:underline text-indigo-600 dark:text-indigo-400">
@@ -354,17 +373,19 @@ const InternalOrdersView = ({ internalOrders, setInternalOrders, invoices, setIn
                                           </button>
                                         </td>
                                         <td className="px-6 py-4 text-sm text-gray-900 dark:text-white">{row.displaySku}</td>
-                                        <td className="px-6 py-4 text-sm text-right text-gray-900 dark:text-white">{row.count}</td>
-                                        <td className="px-6 py-4 text-sm text-right text-gray-900 dark:text-white font-medium">${row.revenue.toLocaleString()}</td>
-                                        <td className="px-6 py-4 text-sm text-right text-green-600">${row.profit.toLocaleString()}</td>
+                                        <td className="px-6 py-4 text-sm text-right text-gray-900 dark:text-white">{row.count ?? '—'}</td>
+                                        <td className="px-6 py-4 text-sm text-right text-gray-900 dark:text-white font-medium">{money(row.revenue)}</td>
+                                        <td className="px-6 py-4 text-sm text-right dark:text-white">{money(row.profit)}</td>
                                         <td className="px-6 py-4 text-center">
                                             {row.isPaid ? <span className="text-xs bg-green-100 text-green-800 px-2 py-1 rounded-full">PAID</span> :
                                                 row.invoiceId ? <span className="text-xs bg-blue-100 text-blue-800 px-2 py-1 rounded-full">INV</span> :
                                                     <span className="text-xs bg-gray-100 text-gray-800 px-2 py-1 rounded-full">OPEN</span>}
                                         </td>
                                         <td className="px-6 py-4 text-right">
-                                            <button onClick={() => { setEditingOrder(row); setIsModalOpen(true); }} className="text-indigo-600 hover:text-indigo-800 mr-2"><Eye className="w-4 h-4" /></button>
-                                            <button onClick={() => { if (confirm('Delete?')) setInternalOrders(prev => prev.filter(o => o.id !== row.id)) }} className="text-red-600 hover:text-red-800"><Trash2 className="w-4 h-4" /></button>
+                                            {row.type === 'credit' && (row.invoiceId || row.isPaid) ? <span className="text-sm text-gray-500">{row.invoiceId}</span> : <>
+                                                <button aria-label="Edit entry" onClick={() => { setEditingOrder(row); if (row.type === 'credit') setCreditModalOpen(true); else setIsModalOpen(true); }} className="text-indigo-600 hover:text-indigo-800 mr-2"><Eye className="w-4 h-4" /></button>
+                                                <button aria-label="Delete entry" onClick={() => { if (confirm('Delete?')) setInternalOrders(prev => prev.filter(o => o.id !== row.id)) }} className="text-red-600 hover:text-red-800"><Trash2 className="w-4 h-4" /></button>
+                                            </>}
                                         </td>
                                     </tr>
                                 ))}
@@ -385,8 +406,8 @@ const InternalOrdersView = ({ internalOrders, setInternalOrders, invoices, setIn
                             </select>
                         </div>
                         <div>
-                            <label className="block text-xs font-medium text-gray-500 mb-1">End Date</label>
-                            <input type="date" value={reportEndDate} onChange={e => setReportEndDate(e.target.value)} className="p-2 border rounded dark:bg-gray-700 dark:border-gray-600 dark:text-white" />
+                            <label htmlFor="billing-month" className="block text-xs font-medium text-gray-500 mb-1">Billing month</label>
+                            <input id="billing-month" type="month" value={reportMonth} onChange={e => setReportMonth(e.target.value)} className="p-2 border rounded dark:bg-gray-700 dark:border-gray-600 dark:text-white" />
                         </div>
                     </div>
 
@@ -394,27 +415,27 @@ const InternalOrdersView = ({ internalOrders, setInternalOrders, invoices, setIn
                         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                             {/* Pending Orders Summary */}
                             <div className="bg-white dark:bg-gray-800 rounded shadow p-6">
-                                <h3 className="font-bold text-gray-900 dark:text-white mb-4">Outstanding (Un-invoiced) Orders</h3>
+                                <h3 className="font-bold text-gray-900 dark:text-white mb-4">Uninvoiced orders and credits</h3>
                                 {outstandingOrders.length > 0 ? (
                                     <div className="space-y-4">
                                         <div className="bg-purple-50 dark:bg-purple-900/20 p-4 rounded border border-purple-100 dark:border-purple-800">
                                             <div className="flex justify-between items-center mb-2">
-                                                <span className="text-gray-600 dark:text-gray-300">Total Owed</span>
-                                                <span className="text-2xl font-bold text-purple-700 dark:text-purple-300">${outstandingSummary.totalOwed.toLocaleString()}</span>
+                                                <span className="text-gray-600 dark:text-gray-300">{outstandingSummary.totalOwed < 0 ? 'Credit balance' : 'Total owed'}</span>
+                                                <span className="text-2xl font-bold text-purple-700 dark:text-purple-300">{money(Math.abs(outstandingSummary.totalOwed))}</span>
                                             </div>
                                             <div className="flex justify-between items-center text-sm">
                                                 <span className="text-gray-500">Total Profit</span>
-                                                <span className="text-green-600 dark:text-green-400 font-medium">${outstandingSummary.totalProfit.toLocaleString()}</span>
+                                                <span className="text-green-600 dark:text-green-400 font-medium">{money(outstandingSummary.totalProfit)}</span>
                                             </div>
                                         </div>
                                         <table className="w-full text-sm">
-                                            <thead><tr className="text-left text-gray-500 border-b"><th>SKU</th><th className="text-right">Qty</th><th className="text-right">Total</th></tr></thead>
+                                            <thead><tr className="text-left text-gray-500 border-b"><th>Item</th><th className="text-right">Qty</th><th className="text-right">Total</th></tr></thead>
                                             <tbody>
-                                                {Object.entries(outstandingSummary.items).map(([sku, d]) => (
-                                                    <tr key={sku} className="border-b last:border-0 border-gray-100 dark:border-gray-700">
-                                                        <td className="py-2 dark:text-white">{sku}</td>
-                                                        <td className="text-right dark:text-gray-300">{d.count}</td>
-                                                        <td className="text-right font-medium dark:text-white">${d.revenue.toLocaleString()}</td>
+                                                {outstandingSummary.items.map(d => (
+                                                    <tr key={d.type === 'credit' ? 'credit:' + d.id : 'sku:' + d.sku} className="border-b last:border-0 border-gray-100 dark:border-gray-700">
+                                                        <td className="py-2 dark:text-white">{[d.sku, d.date, d.memo].filter(Boolean).join(' · ')}</td>
+                                                        <td className="text-right dark:text-gray-300">{d.count ?? '—'}</td>
+                                                        <td className="text-right font-medium dark:text-white">{money(d.revenue)}</td>
                                                     </tr>
                                                 ))}
                                             </tbody>
@@ -424,22 +445,25 @@ const InternalOrdersView = ({ internalOrders, setInternalOrders, invoices, setIn
                                         </button>
                                     </div>
                                 ) : (
-                                    <div className="text-center py-8 text-gray-500">No outstanding orders up to this date.</div>
+                                    <div className="text-center py-8 text-gray-500">No uninvoiced orders or credits for this month.</div>
                                 )}
                             </div>
 
                             {/* Invoice History */}
                             <div className="bg-white dark:bg-gray-800 rounded shadow p-6">
-                                <h3 className="font-bold text-gray-900 dark:text-white mb-4">Invoices (History)</h3>
+                                <h3 className="font-bold text-gray-900 dark:text-white mb-4">Invoice history (all months)</h3>
                                 <div className="space-y-3">
-                                    {invoices.filter(i => i.customerId === reportCustomer).map(inv => (
+                                    {partnerInvoices.map(inv => (
                                         <div key={inv.id} className="border border-gray-200 dark:border-gray-700 rounded p-3 flex justify-between items-center">
                                             <div>
                                                 <div className="font-bold text-gray-900 dark:text-white">{inv.id}</div>
-                                                <div className="text-xs text-gray-500">{inv.date} • {inv.orderIds.length} Orders</div>
+                                                <div className="text-xs text-gray-500">{inv.date} · Billing month {invoiceMonth(inv, internalOrders)}</div>
+                                                {inv.items.filter(item => item.type === 'credit').map(item => <div key={item.id} className="text-sm dark:text-gray-300">
+                                                    Credit · {item.date} · {money(item.revenue)}{item.memo && ` · ${item.memo}`}
+                                                </div>)}
                                             </div>
                                             <div className="text-right">
-                                                <div className="font-bold text-indigo-600 dark:text-indigo-400">${inv.total.toLocaleString()}</div>
+                                                <div className="font-bold text-indigo-600 dark:text-indigo-400">{money(inv.total)}</div>
                                                 {inv.isPaid ? (
                                                     <div className="flex items-center gap-2 justify-end mt-1">
                                                         <span className="text-xs text-green-600 font-bold">PAID</span>
@@ -460,7 +484,7 @@ const InternalOrdersView = ({ internalOrders, setInternalOrders, invoices, setIn
                                             </div>
                                         </div>
                                     ))}
-                                    {invoices.filter(i => i.customerId === reportCustomer).length === 0 && <div className="text-gray-500 text-sm text-center">No invoices generated yet.</div>}
+                                    {partnerInvoices.length === 0 && <div className="text-gray-500 text-sm text-center">No invoices generated yet.</div>}
                                 </div>
                             </div>
                         </div>
@@ -468,8 +492,9 @@ const InternalOrdersView = ({ internalOrders, setInternalOrders, invoices, setIn
                 </div>
             )}
 
+            {creditModalOpen && orgKey === 'lobo' && <InternalCreditModal credit={editingOrder} customers={customers} invoices={invoices} orders={internalOrders} onClose={() => setCreditModalOpen(false)} onSave={saveCredit} />}
             {isModalOpen && <InternalOrderModal order={editingOrder} customers={customers} allSkus={allSkus} cogs={cogs} onClose={() => setIsModalOpen(false)} onSave={(data) => {
-                if (editingOrder) setInternalOrders(prev => prev.map(o => o.id === data.id ? data : o));
+                if (editingOrder) setInternalOrders(prev => prev.map(o => o.id === data.id ? { ...o, ...data } : o));
                 else setInternalOrders(prev => [...prev, data]);
                 setIsModalOpen(false);
                 toast.success("Order Saved");

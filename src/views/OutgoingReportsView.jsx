@@ -202,9 +202,9 @@ const OutgoingReportsView = ({
     if (reportSource === 'internal' || reportSource === 'all') {
       raw = raw.concat(internalOrders.map(o => ({
         id: o.id, date: o.date, customerId: o.customerId,
-        adjustment: 0, processingFee: 0, shippingCost: 0, shippingCharge: 0,
+        adjustment: o.type === 'credit' ? -o.amount : 0, processingFee: 0, shippingCost: 0, shippingCharge: 0,
         type: 'internal',
-        items: [{ sku: o.sku, count: Number(o.count || 0), price: Number(o.price || 0), unitCost: Number(o.unitCost || 0) }]
+        items: o.type === 'credit' ? [] : [{ sku: o.sku, count: Number(o.count || 0), price: Number(o.price || 0), unitCost: Number(o.unitCost || 0) }]
       })));
     }
 

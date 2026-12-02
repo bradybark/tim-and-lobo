@@ -319,10 +319,15 @@ export function useInventoryData(orgKey) {
         console.error('Inventory autosave failed', error);
       }
     };
-    const handler = setTimeout(() => {
+    const enqueueSave = () => {
       saveQueue.current = saveQueue.current.then(persist);
-    }, 1000);
-
+    };
+    // Commit the linked invoice, credit and recipient together as soon as they change.
+    if (internalOrders !== lastInventory.current.internal || invoices !== lastInventory.current.invoices) {
+      enqueueSave();
+      return;
+    }
+    const handler = setTimeout(enqueueSave, 1000);
     return () => clearTimeout(handler);
   }, [snapshots, pos, immediatePOWrites, settings, vendors, customers, cogs, websitePrices, skuDescriptions, outgoingOrders, internalOrders, invoices, websiteOrders, myCompany, expenses, expenseCategories, cogsHistory, shipments, quotes, orgKey, dataLoaded]);
 

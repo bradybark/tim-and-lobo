@@ -37,7 +37,7 @@ const CustomerSalesReportModal = ({ customer, onClose }) => {
     });
 
     // Process internal orders
-    const custInternal = internalOrders.filter(o => Number(o.customerId) === Number(customer.id));
+    const custInternal = internalOrders.filter(o => o.type !== 'credit' && Number(o.customerId) === Number(customer.id));
     custInternal.forEach(order => {
       allCustomerItems.push({
         date: new Date(order.date),
