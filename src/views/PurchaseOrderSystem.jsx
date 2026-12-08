@@ -10,6 +10,7 @@ import { getStoredDocumentFile, storeDocumentFile } from '../utils/documentStora
 import { formatDate, formatMoney, renderPurchaseOrder } from '../utils/printablePurchaseOrder';
 import { blobToDataUrl } from '../utils/imageDataUrl';
 import { filterPurchaseOrderList, preparePurchaseOrdersForList } from '../utils/purchaseOrderFilters';
+import { createBlankPurchaseOrder, finalizeNewPurchaseOrder, getNextPurchaseOrderNumber } from '../utils/purchaseOrders';
 
 const supportsCatalogPreview = globalThis.CSS?.supports('appearance', 'base-select') && globalThis.CSS.supports('selector(::picker(select))');
 
@@ -214,44 +215,11 @@ const PurchaseOrderSystem = ({
 
     // --- Handlers ---
 
-    const getNextPONumber = (vendorId) => {
-        const vendor = vendors.find(v => v.id == vendorId);
-        const prefix = vendor?.poPrefix || '';
-        if (prefix) {
-            // Count existing POs for this vendor with this prefix
-            const existingCount = pos.filter(p => p.vendorId == vendorId && p.poNumber?.startsWith(prefix)).length;
-            return `${prefix}${String(existingCount + 1).padStart(3, '0')}`;
-        }
-        // Fallback: generic PO number
-        return `PO-${new Date().getFullYear()}-${String(pos.length + 1).padStart(3, '0')}`;
-    };
+    const getNextPONumber = (vendorId) => getNextPurchaseOrderNumber({ vendors, pos, vendorId });
 
     const handleCreateStart = () => {
         setSaveMessage('');
-        setNewPO({
-            poNumber: '',
-            vendorId: '',
-            orderDate: new Date().toISOString().split('T')[0],
-            items: [],
-            notes: '',
-            status: 'Draft',
-            termType: 'Due on Receipt',
-            termDays: 0,
-            // Pre-fill Ship To from company profile
-            isDropShip: false,
-            dropShipRecipient: '',
-            shipAddress: myCompany?.address1 || '',
-            shipAddress2: myCompany?.address2 || '',
-            shipCity: myCompany?.city || '',
-            shipState: myCompany?.state || '',
-            shipZip: myCompany?.zip || '',
-            // Pre-fill Bill To from company profile
-            billAddress: myCompany?.address1 || '',
-            billAddress2: myCompany?.address2 || '',
-            billCity: myCompany?.city || '',
-            billState: myCompany?.state || '',
-            billZip: myCompany?.zip || ''
-        });
+        setNewPO(createBlankPurchaseOrder(myCompany));
         setViewMode('create');
     };
 
@@ -314,16 +282,9 @@ const PurchaseOrderSystem = ({
             setSaveMessage('Select a vendor before saving this purchase order.');
             return;
         }
-        const totalAmount = newPO.items.reduce((sum, item) => sum + (item.qty * item.unitPrice), 0);
-
         // Check if updating existing PO or creating new one
         const isUpdate = newPO.id;
-        const finalPO = {
-            ...newPO,
-            id: newPO.id || Date.now(),
-            totalAmount,
-            documents: newPO.documents || []
-        };
+        const finalPO = finalizeNewPurchaseOrder(newPO);
 
         savingPO.current = true;
         setIsSavingPO(true);

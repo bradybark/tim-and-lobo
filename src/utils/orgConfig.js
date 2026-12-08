@@ -23,7 +23,7 @@ const DEFAULT_ORGS = [
     name: "Timothy's Toolbox",
     description: 'Vendor purchase order and quote management.',
     themeColor: '#10b981', // Emerald (Green)
-    features: ['purchaseOrders', 'quotes'],
+    features: ['purchaseOrders', 'quotes', 'botPoDrafts'],
     poComponent: 'PurchaseOrderSystem'
   }
 ];

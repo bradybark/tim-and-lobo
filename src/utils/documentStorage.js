@@ -368,3 +368,93 @@ export const getStoredDocumentFile = async (rootHandle, storageReference, reques
   const fileHandle = await directoryHandle.getFileHandle(fileName);
   return fileHandle.getFile();
 };
+
+// --- Bot PO drafts ---------------------------------------------------------
+// Bots drop draft purchase orders as JSON files into <org>/po-drafts/. The app
+// only reads that folder and, after the owner presses Approve or Reject, moves
+// the handled file into po-drafts/approved or po-drafts/rejected. It never
+// creates, edits or deletes any other file there.
+
+export const PO_DRAFTS_FOLDER = 'po-drafts';
+export const PO_DRAFT_DECISION_FOLDERS = ['approved', 'rejected'];
+const PO_DRAFT_READ_LIMIT_BYTES = 256 * 1024;
+
+export const getPoDraftFolderPath = (rootHandle, orgKey) =>
+  `${getOrganizationDocumentStoragePath(rootHandle, orgKey)}/${PO_DRAFTS_FOLDER}`;
+
+// Lists po-drafts/*.json. A missing folder is not an error (nothing to review).
+// Files over the size limit are reported without being read.
+export const listPoDraftFiles = async ({ rootHandle, orgKey }) => {
+  await ensurePermission(rootHandle, 'read', false);
+  const organization = getOrganizationStorageFolder(orgKey);
+  let directory;
+  try {
+    directory = await walkDirectories(rootHandle, [organization, PO_DRAFTS_FOLDER], false);
+  } catch (error) {
+    if (error?.name === 'NotFoundError') return { folderExists: false, files: [] };
+    throw error;
+  }
+  const files = [];
+  for await (const [name, handle] of directory.entries()) {
+    if (handle.kind !== 'file' || !/\.json$/i.test(name)) continue;
+    try {
+      const file = await handle.getFile();
+      files.push({
+        name,
+        size: file.size,
+        lastModified: file.lastModified || null,
+        text: file.size > PO_DRAFT_READ_LIMIT_BYTES ? null : await file.text(),
+      });
+    } catch (error) {
+      files.push({ name, size: 0, lastModified: null, text: null, readError: error?.message || 'The file could not be read.' });
+    }
+  }
+  files.sort((a, b) => a.name.localeCompare(b.name));
+  return { folderExists: true, files };
+};
+
+// Moves a handled draft into approved/ or rejected/ without losing it: the
+// original text is copied and read back first, a small .result.json note is
+// written beside it, and the source is removed only if it is still unchanged.
+export const movePoDraftFile = async ({ rootHandle, orgKey, fileName, expectedText, decision, details = {} }) => {
+  if (!PO_DRAFT_DECISION_FOLDERS.includes(decision)) throw new Error('The decision must be approved or rejected.');
+  if (!fileName || /[\\/]/.test(fileName)) throw new Error('Invalid draft file name.');
+  await ensurePermission(rootHandle, 'readwrite', true);
+  const organization = getOrganizationStorageFolder(orgKey);
+  const source = await walkDirectories(rootHandle, [organization, PO_DRAFTS_FOLDER], false);
+  const sourceHandle = await source.getFileHandle(fileName);
+  const currentText = await (await sourceHandle.getFile()).text();
+  if (typeof expectedText === 'string' && currentText !== expectedText) {
+    throw new Error('The draft file changed after it was loaded. Refresh the list before deciding.');
+  }
+
+  const destination = await getOrCreateDirectory(source, decision);
+  const baseName = fileName.replace(/\.json$/i, '');
+  let destinationName = fileName;
+  let noteName = baseName + '.result.json';
+  let suffix = Date.now();
+  while (await readOptionalFile(destination, destinationName) || await readOptionalFile(destination, noteName)) {
+    const suffixedBase = `${baseName}.${suffix++}`;
+    destinationName = suffixedBase + '.json';
+    noteName = suffixedBase + '.result.json';
+  }
+  await writeFile(destination, destinationName, new Blob([currentText], { type: 'application/json' }), true);
+  const copied = await (await destination.getFileHandle(destinationName)).getFile();
+  if (await copied.text() !== currentText) {
+    throw new Error('The copy in the decision folder did not match the draft. The original was left in place.');
+  }
+
+  try {
+    const note = { schemaVersion: 1, decision, decidedAt: new Date().toISOString(), originalFile: fileName, ...details };
+    await writeFile(destination, noteName, new Blob([JSON.stringify(note, null, 2)], { type: 'application/json' }), true);
+  } catch (error) {
+    console.warn('Could not write the draft decision note', error);
+  }
+
+  const latest = await (await source.getFileHandle(fileName)).getFile();
+  if (await latest.text() !== currentText) {
+    throw new Error('The draft file changed while it was being moved. Refresh the list before deciding.');
+  }
+  await source.removeEntry(fileName);
+  return { movedTo: `${PO_DRAFTS_FOLDER}/${decision}/${destinationName}` };
+};

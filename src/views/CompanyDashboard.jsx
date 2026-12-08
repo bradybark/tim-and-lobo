@@ -2,7 +2,7 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import {
   Package, ClipboardList, Truck, Sun, Moon, ArrowLeft, Settings as SettingsIcon, AlertTriangle, BarChart3,
-  Box, TrendingUp, RefreshCw, Globe, DollarSign, Link2, X, FileText as FileTextIcon
+  Box, TrendingUp, RefreshCw, Globe, DollarSign, Link2, X, FileText as FileTextIcon, Bot
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { get, set } from 'idb-keyval';
@@ -11,6 +11,7 @@ import PlannerView from './PlannerView';
 import InventoryLogView from './InventoryLogView';
 import POView from './POView';
 import PurchaseOrderSystem from './PurchaseOrderSystem';
+import BotDraftsView from './BotDraftsView';
 import VendorManagerView from './VendorManagerView';
 import SettingsView from './SettingsView';
 import ReportsView from './ReportsView';
@@ -71,6 +72,9 @@ const CompanyDashboard = ({
   // Check if any outgoing features are enabled
   const hasOutgoingSection = has('outgoingOrders') || has('internalOrders') || has('websiteOrders');
   const hasQuotesSection = has('quotes');
+  // Bot PO drafts are for Timothy's Toolbox only. Keep the tab available even when
+  // VITE_ORG_CONFIG overrides the defaults without the botPoDrafts feature.
+  const hasBotPoDrafts = orgKey === 'timothy' && poComponentType === 'PurchaseOrderSystem' && has('purchaseOrders');
 
   // Helper to get initial tab
   const getInitialTab = () => {
@@ -508,6 +512,7 @@ const CompanyDashboard = ({
   const inventoryTabs = [
     has('inventoryLog') && { id: 'inventory', label: 'Inventory Log', icon: Package },
     has('purchaseOrders') && { id: 'pos', label: 'Purchase Orders', icon: Truck },
+    hasBotPoDrafts && { id: 'bot-drafts', label: 'Bot drafts', icon: Bot },
     has('reorderPlanner') && { id: 'planner', label: 'Reorder Planner', icon: ClipboardList },
     has('reports') && { id: 'reports', label: 'Reports', icon: BarChart3 },
     { id: 'settings', label: 'Settings', icon: SettingsIcon },
@@ -633,6 +638,7 @@ const CompanyDashboard = ({
                   onOpenVendors={() => { setParentTab('inventory'); setActiveTab('vendors'); }} />
               : <POView pos={pos} handleAddPO={handleAddPO} toggleReceivePO={toggleReceivePO} updateReceivedDate={updateReceivedDate} deletePO={deletePO} skuImages={skuImages} vendors={vendors} updatePOVendor={updatePOVendor} addVendor={addVendor} cogs={cogs} setCogs={setCogs} snapshots={snapshots} setSnapshots={setSnapshots} cogsHistory={cogsHistory} setCogsHistory={setCogsHistory} shipments={shipments} setShipments={setShipments} updatePOs={setPos} />
           )}
+          {parentTab === 'inventory' && activeTab === 'bot-drafts' && hasBotPoDrafts && <BotDraftsView pos={pos} updatePOs={setPos} vendors={vendors} myCompany={myCompany} documentStorageRootHandle={documentStorageRootHandle} orgKey={orgKey} />}
           {parentTab === 'inventory' && activeTab === 'vendors' && <VendorManagerView vendors={vendors} updateVendors={setVendors} onBack={() => setActiveTab('settings')} />}
           {parentTab === 'inventory' && activeTab === 'reports' && has('reports') && <ReportsView leadTimeStats={leadTimeStats} onExportLeadTimeReport={handleExportLeadTimeAction} snapshots={snapshots} pos={pos} />}
 
