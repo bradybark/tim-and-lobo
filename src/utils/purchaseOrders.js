@@ -94,6 +94,14 @@ export function invoiceDueDate(invoiceDate, termType, termDays) {
   return date.toISOString().slice(0, 10);
 }
 
+// The date the receive / "Upload Invoice" window starts with: the PO's existing
+// invoice date (for example one set by an attached bot invoice), else today.
+// `today` matches the window's previous preset, new Date().toISOString().split('T')[0].
+export function receiveInvoiceDatePreset(po, today = new Date().toISOString().split('T')[0]) {
+  const existing = po?.invoiceDate;
+  return typeof existing === 'string' && existing.trim() ? existing : today;
+}
+
 // The form can stay open while another tab attaches an invoice. Apply only
 // fields owned by the editor to the latest committed record.
 export function mergePurchaseOrderEdit(current, edited) {

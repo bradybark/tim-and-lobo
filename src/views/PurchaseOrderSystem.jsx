@@ -10,7 +10,7 @@ import { getStoredDocumentFile, storeVendorInvoiceFile } from '../utils/document
 import { formatDate, formatMoney, renderPurchaseOrder } from '../utils/printablePurchaseOrder';
 import { blobToDataUrl } from '../utils/imageDataUrl';
 import { filterPurchaseOrderList, preparePurchaseOrdersForList } from '../utils/purchaseOrderFilters';
-import { createBlankPurchaseOrder, deletedOrderRecord, finalizeNewPurchaseOrder, getNextPurchaseOrderNumber, invoiceDueDate, mergePurchaseOrderEdit } from '../utils/purchaseOrders';
+import { createBlankPurchaseOrder, deletedOrderRecord, finalizeNewPurchaseOrder, getNextPurchaseOrderNumber, invoiceDueDate, mergePurchaseOrderEdit, receiveInvoiceDatePreset } from '../utils/purchaseOrders';
 import { getPurchaseOrderDeleteBlock, sortDeletedPurchaseOrders } from '../utils/purchaseOrderDeletion';
 import DeletePurchaseOrderDialog from '../components/DeletePurchaseOrderDialog';
 
@@ -381,7 +381,7 @@ const PurchaseOrderSystem = ({
         setReceivingPO({
             po,
             items: po.items.map(item => ({ ...item, orderedQty: item.qty, receivedQty: item.qty })),
-            invoiceDate: new Date().toISOString().split('T')[0],
+            invoiceDate: receiveInvoiceDatePreset(po),
             file: null
         });
     };
