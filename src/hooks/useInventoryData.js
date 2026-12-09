@@ -3,6 +3,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { createStore, get, promisifyRequest, set, setMany } from 'idb-keyval';
 import { toast } from 'sonner';
 import { getPoComponent } from '../utils/orgConfig';
+import { restorePurchaseOrder, softDeletePurchaseOrder } from '../utils/purchaseOrderDeletion';
 import {
   COMPANY_LOGO_CHANGED_EVENT,
   hasDocumentStoragePermission,
@@ -65,6 +66,9 @@ export function useInventoryData(orgKey) {
 
   const [snapshots, setSnapshots] = useState([]);
   const [pos, setPos] = useState([]);
+  // Soft-deleted Timothy POs ({ deletedAt, po }). Kept out of `pos` so nothing that
+  // reads purchase orders (metrics, numbering, exports) ever sees them.
+  const [deletedPos, setDeletedPos] = useState([]);
   const [posSavedInBrowser, setPosSavedInBrowser] = useState(false);
   const initialPOs = useRef([]);
   const [settings, setSettings] = useState([]);
@@ -136,7 +140,8 @@ export function useInventoryData(orgKey) {
           savedInternal, savedInvoices, savedWebsiteOrders,
           savedMyCompany, savedLogo,
           savedDocumentStorageLocationLabel,
-          savedExpenses, savedExpenseCategories, savedCogsHistory, savedShipments, savedQuotes, savedLastModifiedAt
+          savedExpenses, savedExpenseCategories, savedCogsHistory, savedShipments, savedQuotes, savedLastModifiedAt,
+          savedDeletedPos
         ] = await Promise.all([
           load(`${orgKey}_snapshots`, seeds.snapshots),
           get(`${orgKey}_pos`),
@@ -159,7 +164,8 @@ export function useInventoryData(orgKey) {
           load(`${orgKey}_cogsHistory`, seeds.cogsHistory),
           load(`${orgKey}_shipments`, seeds.shipments),
           load(`${orgKey}_quotes`, []),
-          get(`${orgKey}_lastModifiedAt`)
+          get(`${orgKey}_lastModifiedAt`),
+          get(`${orgKey}_deletedPOs`)
         ]);
         if (!active) return;
 
@@ -183,6 +189,7 @@ export function useInventoryData(orgKey) {
         initialPOs.current = savedPos === undefined ? (seeds.pos || []) : (savedPos || []);
         setPosSavedInBrowser(Array.isArray(savedPos));
         setPos(initialPOs.current);
+        setDeletedPos(Array.isArray(savedDeletedPos) ? savedDeletedPos : []);
         setSettings(savedSettings || []);
         setVendors(savedVendors || []);
         setCustomers(savedCustomers || []);
@@ -333,11 +340,16 @@ export function useInventoryData(orgKey) {
 
   // Commit POs immediately. A delayed document attachment must merge into the
   // latest orders, including writes from another dashboard or browser window.
+  // A function change also receives the stored Recently deleted list (read in the
+  // same transaction) as its second argument.
   const updatePurchaseOrders = useCallback((change) => {
     const committed = inventoryStore('readwrite', async store => {
       const key = `${orgKey}_pos`;
       const stored = await promisifyRequest(store.get(key));
-      const next = typeof change === 'function' ? change(stored ?? initialPOs.current) : change;
+      const storedDeleted = await promisifyRequest(store.get(`${orgKey}_deletedPOs`));
+      const next = typeof change === 'function'
+        ? change(stored ?? initialPOs.current, Array.isArray(storedDeleted) ? storedDeleted : [])
+        : change;
       const now = new Date().toISOString();
       store.put(next, key);
       store.put(now, `${orgKey}_lastModifiedAt`);
@@ -348,6 +360,45 @@ export function useInventoryData(orgKey) {
     });
     committed.catch(() => toast.error('Chrome could not save the purchase order changes.'));
     return committed;
+  }, [orgKey]);
+
+  // Delete/restore change two lists. They are written in ONE IndexedDB transaction
+  // (the transaction commits both keys or neither), so an order can never be in
+  // both lists or in neither. `change(pos, deletedPos)` returns the new lists.
+  const mutatePurchaseOrderLists = useCallback((change) => {
+    let outcome;
+    const committed = inventoryStore('readwrite', async store => {
+      const stored = await promisifyRequest(store.get(`${orgKey}_pos`));
+      const storedDeleted = await promisifyRequest(store.get(`${orgKey}_deletedPOs`));
+      outcome = change(stored ?? initialPOs.current, Array.isArray(storedDeleted) ? storedDeleted : []);
+      const now = new Date().toISOString();
+      store.put(outcome.pos, `${orgKey}_pos`);
+      store.put(outcome.deletedPos, `${orgKey}_deletedPOs`);
+      store.put(now, `${orgKey}_lastModifiedAt`);
+      await promisifyRequest(store.transaction);
+      setPos(outcome.pos);
+      setDeletedPos(outcome.deletedPos);
+      setPosSavedInBrowser(true);
+      setLastModifiedAt(now);
+    });
+    return committed.then(() => outcome);
+  }, [orgKey]);
+
+  const deletePurchaseOrder = useCallback(
+    (id) => mutatePurchaseOrderLists((current, deleted) => softDeletePurchaseOrder(current, deleted, id)),
+    [mutatePurchaseOrderLists],
+  );
+  const restoreDeletedPurchaseOrder = useCallback(
+    (id) => mutatePurchaseOrderLists((current, deleted) => restorePurchaseOrder(current, deleted, id)),
+    [mutatePurchaseOrderLists],
+  );
+
+  // Used by backup import: replaces the Recently deleted list and saves it right away.
+  const replaceDeletedPurchaseOrders = useCallback(async (next) => {
+    const now = new Date().toISOString();
+    await setMany([[`${orgKey}_deletedPOs`, next], [`${orgKey}_lastModifiedAt`, now]]);
+    setDeletedPos(next);
+    setLastModifiedAt(now);
   }, [orgKey]);
 
   // Keep the organization profile mirrored in the shared OneDrive document root.
@@ -465,6 +516,7 @@ export function useInventoryData(orgKey) {
     dataLoadError,
     snapshots, setSnapshots,
     pos, posSavedInBrowser, setPos: immediatePOWrites ? updatePurchaseOrders : setPos,
+    deletedPos, deletePurchaseOrder, restoreDeletedPurchaseOrder, replaceDeletedPurchaseOrders,
     settings, setSettings,
     vendors, setVendors,
     skuImages, setSkuImages,

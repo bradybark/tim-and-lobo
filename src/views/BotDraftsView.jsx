@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Check, FolderOpen, RefreshCw, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { analyzePoDraft, appendDraftPurchaseOrder, DraftApprovalError, parsePoDraftText } from '../utils/botPoDrafts';
+import { deletedOrderRecord } from '../utils/purchaseOrders';
 import { getPoDraftFolderPath, hasDocumentStoragePermission, listPoDraftFiles, movePoDraftFile } from '../utils/documentStorage';
 import { formatMoney } from '../utils/printablePurchaseOrder';
 
@@ -119,7 +120,7 @@ function DraftCard({ entry, vendors, orders, busy, onDecide }) {
   );
 }
 
-function DraftFolder({ pos, updatePOs, vendors, myCompany, documentStorageRootHandle: rootHandle, orgKey }) {
+function DraftFolder({ pos, deletedPos, updatePOs, vendors, myCompany, documentStorageRootHandle: rootHandle, orgKey }) {
   const [revision, setRevision] = useState(0);
   const [listing, setListing] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -175,12 +176,14 @@ function DraftFolder({ pos, updatePOs, vendors, myCompany, documentStorageRootHa
       if (decision === 'approved' && !approvedPO) {
         let created;
         let existing;
-        await updatePOs(current => {
-          // Runs against the latest committed list, so a request approved in
-          // another window is detected here and the list is left as it is.
-          existing = current.find(po => po?.sourceRequestId === draft.requestId);
+        await updatePOs((current, currentDeleted = []) => {
+          // Runs against the latest committed lists, so a request approved in
+          // another window is detected here and the list is left as it is. An
+          // approved order that was later deleted still counts as approved.
+          existing = current.find(po => po?.sourceRequestId === draft.requestId)
+            || currentDeleted.map(deletedOrderRecord).find(po => po?.sourceRequestId === draft.requestId);
           if (existing) return current;
-          const result = appendDraftPurchaseOrder(current, draft, { vendors, myCompany });
+          const result = appendDraftPurchaseOrder(current, draft, { vendors, myCompany, deletedPos: currentDeleted });
           created = result.po;
           return result.pos;
         });
@@ -232,7 +235,11 @@ function DraftFolder({ pos, updatePOs, vendors, myCompany, documentStorageRootHa
   } else if (!current.entries.length) {
     content = <p className={panel}>{current.folderExists ? 'No drafts to review.' : 'No drafts yet. They will appear here when the po-drafts folder contains a draft.'}</p>;
   } else {
-    const orders = [...(Array.isArray(pos) ? pos : []), ...pendingMoves.values()].filter(Boolean);
+    const orders = [
+      ...(Array.isArray(pos) ? pos : []),
+      ...(Array.isArray(deletedPos) ? deletedPos : []).map(deletedOrderRecord),
+      ...pendingMoves.values(),
+    ].filter(Boolean);
     content = current.entries.map(entry => <DraftCard key={entry.file.name} entry={entry} vendors={vendors}
       orders={orders} busy={busy} onDecide={decide} />);
   }

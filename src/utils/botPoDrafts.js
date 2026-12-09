@@ -7,6 +7,7 @@
 import {
   createBlankPurchaseOrder,
   finalizeNewPurchaseOrder,
+  deletedOrderRecord,
   getNextPurchaseOrderNumber,
 } from './purchaseOrders.js';
 
@@ -182,14 +183,16 @@ export class DraftApprovalError extends Error {
 // Builds the PO that approving a draft appends. The result has the same shape
 // as a PO saved from the manual form, plus the optional sourceRequestId and
 // createdBy fields. Status stays "Draft" so the owner still reviews and sends it.
-export function buildPurchaseOrderFromDraft(draft, { vendors, pos, myCompany, now = new Date(), idBase = Date.now() }) {
+export function buildPurchaseOrderFromDraft(draft, { vendors, pos, deletedPos = [], myCompany, now = new Date(), idBase = Date.now() }) {
   const vendorMatch = matchVendor(draft, vendors);
   if (vendorMatch.status !== 'matched') throw new DraftApprovalError('vendor', vendorMatch.message || 'The vendor is not matched.');
   const items = matchItems(draft, vendorMatch.vendor);
   if (items.some(i => i.missingPrice)) throw new DraftApprovalError('price', 'Every line needs a price before it can be approved.');
-  if ((pos || []).some(p => p.sourceRequestId === draft.requestId)) {
-    throw new DraftApprovalError('duplicate', 'A purchase order was already created from this request.',
-      pos.find(p => p.sourceRequestId === draft.requestId));
+  // A PO deleted after approval still counts: the request was already approved.
+  const everCreated = [...(pos || []), ...(deletedPos || []).map(deletedOrderRecord)];
+  const alreadyCreated = everCreated.find(p => p?.sourceRequestId === draft.requestId);
+  if (alreadyCreated) {
+    throw new DraftApprovalError('duplicate', 'A purchase order was already created from this request.', alreadyCreated);
   }
 
   const vendorId = String(vendorMatch.vendor.id); // the manual form stores the vendor select's string value
@@ -197,7 +200,7 @@ export function buildPurchaseOrderFromDraft(draft, { vendors, pos, myCompany, no
   const newPO = {
     ...blank,
     vendorId,
-    poNumber: getNextPurchaseOrderNumber({ vendors, pos, vendorId, year: now.getFullYear() }),
+    poNumber: getNextPurchaseOrderNumber({ vendors, pos, deletedPos, vendorId, year: now.getFullYear() }),
     notes: draft.notes || '',
     items: items.map((item, index) => ({
       id: idBase + index,

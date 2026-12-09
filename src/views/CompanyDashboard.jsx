@@ -34,6 +34,7 @@ import {
 import { hasFeature, getPoComponent } from '../utils/orgConfig';
 import { optimizeImageLibrary } from '../utils/imageOptimizer';
 import { createSnapshotUrl, parseSnapshotFromUrl, shortenUrl } from '../utils/share';
+import { backupKeyDiffers, deletedPurchaseOrdersFromBackup } from '../utils/purchaseOrderDeletion';
 
 // Helper to convert Blob -> Base64 for JSON storage
 const urlToBase64 = async (url) => {
@@ -101,6 +102,7 @@ const CompanyDashboard = ({
     dataLoaded, dataLoadError,
     snapshots, setSnapshots,
     pos, setPos, posSavedInBrowser,
+    deletedPos, deletePurchaseOrder, restoreDeletedPurchaseOrder, replaceDeletedPurchaseOrders,
     settings, setSettings,
     vendors, setVendors,
     skuImages, setSkuImages,
@@ -170,7 +172,7 @@ const CompanyDashboard = ({
 
   const prepareDataPayload = () => ({
     version: 2, orgKey, companyName, exportedAt: new Date().toISOString(),
-    snapshots, pos, settings, vendors, customers, cogs, websitePrices, skuDescriptions, outgoingOrders,
+    snapshots, pos, deletedPOs: deletedPos, settings, vendors, customers, cogs, websitePrices, skuDescriptions, outgoingOrders,
     internalOrders, invoices, websiteOrders, expenses, expenseCategories, cogsHistory, shipments, quotes, myCompany
   });
   prepareDataRef.current = prepareDataPayload;
@@ -196,6 +198,10 @@ const CompanyDashboard = ({
     };
 
     await mergeArray(data.pos, pos, setPos);
+    // Recently deleted orders travel with every backup. A backup made before this
+    // existed has no deletedPOs key and leaves the current list alone.
+    const importedDeleted = deletedPurchaseOrdersFromBackup(data, deletedPos, forceOverwrite);
+    if (importedDeleted !== undefined) await replaceDeletedPurchaseOrders(importedDeleted);
     mergeArray(data.snapshots, snapshots, setSnapshots);
     mergeArray(data.settings, settings, setSettings);
     mergeArray(data.vendors, vendors, setVendors);
@@ -299,7 +305,7 @@ const CompanyDashboard = ({
     const contents = { ...prepareDataRef.current(), skuImages: images.skuImages, companyLogo: images.companyLogo };
     const dataKeys = Object.keys(contents).filter(key => !['exportedAt', 'version', 'companyName'].includes(key));
     if (initial.skuImages !== currentImagesRef.current.skuImages || initial.companyLogo !== currentImagesRef.current.companyLogo ||
-        dataKeys.some(key => JSON.stringify(backup[key]) !== JSON.stringify(contents[key]))) {
+        dataKeys.some(key => backupKeyDiffers(backup, contents, key))) {
       setConflictData({ fileData: backup, handle, fileTime: backup.exportedAt || 'Unknown', browserTime: lastModifiedAt || 'Unknown' });
       return;
     }
@@ -482,7 +488,7 @@ const CompanyDashboard = ({
     };
     const timer = setTimeout(() => { syncQueue.current = syncQueue.current.then(syncData); }, 2000);
     return () => { active = false; clearTimeout(timer); };
-  }, [cloudFileHandle, snapshots, pos, settings, vendors, customers, cogs, websitePrices, skuDescriptions, outgoingOrders, internalOrders, invoices, websiteOrders, expenses, expenseCategories, cogsHistory, shipments, quotes, skuImages, myCompany, companyLogo, dataLoaded]);
+  }, [cloudFileHandle, snapshots, pos, deletedPos, settings, vendors, customers, cogs, websitePrices, skuDescriptions, outgoingOrders, internalOrders, invoices, websiteOrders, expenses, expenseCategories, cogsHistory, shipments, quotes, skuImages, myCompany, companyLogo, dataLoaded]);
 
 
 
@@ -633,12 +639,15 @@ const CompanyDashboard = ({
               ? <PurchaseOrderSystem pos={pos} updatePOs={setPos} vendors={vendors} setVendors={setVendors} skuImages={skuImages} documentStorageRootHandle={documentStorageRootHandle} orgKey={orgKey} myCompany={myCompany} companyLogo={companyLogo}
                   filingPrintables={filingPrintables}
                   posSavedInBrowser={posSavedInBrowser}
+                  deletedPos={deletedPos}
+                  deletePurchaseOrder={deletePurchaseOrder}
+                  restoreDeletedPurchaseOrder={restoreDeletedPurchaseOrder}
                   liveBackup={liveBackup}
                   autoBackup={autoBackup}
                   onOpenVendors={() => { setParentTab('inventory'); setActiveTab('vendors'); }} />
               : <POView pos={pos} handleAddPO={handleAddPO} toggleReceivePO={toggleReceivePO} updateReceivedDate={updateReceivedDate} deletePO={deletePO} skuImages={skuImages} vendors={vendors} updatePOVendor={updatePOVendor} addVendor={addVendor} cogs={cogs} setCogs={setCogs} snapshots={snapshots} setSnapshots={setSnapshots} cogsHistory={cogsHistory} setCogsHistory={setCogsHistory} shipments={shipments} setShipments={setShipments} updatePOs={setPos} />
           )}
-          {parentTab === 'inventory' && activeTab === 'bot-drafts' && hasBotPoDrafts && <BotDraftsView pos={pos} updatePOs={setPos} vendors={vendors} myCompany={myCompany} documentStorageRootHandle={documentStorageRootHandle} orgKey={orgKey} />}
+          {parentTab === 'inventory' && activeTab === 'bot-drafts' && hasBotPoDrafts && <BotDraftsView pos={pos} deletedPos={deletedPos} updatePOs={setPos} vendors={vendors} myCompany={myCompany} documentStorageRootHandle={documentStorageRootHandle} orgKey={orgKey} />}
           {parentTab === 'inventory' && activeTab === 'vendors' && <VendorManagerView vendors={vendors} updateVendors={setVendors} onBack={() => setActiveTab('settings')} />}
           {parentTab === 'inventory' && activeTab === 'reports' && has('reports') && <ReportsView leadTimeStats={leadTimeStats} onExportLeadTimeReport={handleExportLeadTimeAction} snapshots={snapshots} pos={pos} />}
 

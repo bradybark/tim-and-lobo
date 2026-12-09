@@ -30,16 +30,42 @@ export function createBlankPurchaseOrder(myCompany, orderDate = todayIso()) {
   };
 }
 
+// Soft-deleted orders are stored as { deletedAt, po }. Older or hand-edited data
+// may hold the bare order, so read both shapes.
+export const deletedOrderRecord = (entry) => (entry && typeof entry === 'object' && entry.po && typeof entry.po === 'object' ? entry.po : entry);
+
+const numberKey = (value) => String(value ?? '').trim().toLocaleLowerCase();
+
+// Every PO number that is taken, including numbers held by Recently deleted
+// orders, so a deleted order's number is never handed out again.
+export function usedPurchaseOrderNumbers(pos, deletedPos) {
+  const used = new Set();
+  for (const order of [...(pos || []), ...(deletedPos || []).map(deletedOrderRecord)]) {
+    const key = numberKey(order?.poNumber);
+    if (key) used.add(key);
+  }
+  return used;
+}
+
 // Next PO number for a vendor: the vendor's prefix plus a 3-digit counter, or a
-// generic PO-<year>-<n> number when the vendor has no prefix.
-export function getNextPurchaseOrderNumber({ vendors, pos, vendorId, year = new Date().getFullYear() }) {
+// generic PO-<year>-<n> number when the vendor has no prefix. The counter starts
+// from the number of active orders (as it always has) and then skips any number
+// that is already used by an active or recently deleted order.
+export function getNextPurchaseOrderNumber({ vendors, pos, deletedPos = [], vendorId, year = new Date().getFullYear() }) {
   const vendor = (vendors || []).find(v => v.id == vendorId);
   const prefix = vendor?.poPrefix || '';
+  const used = usedPurchaseOrderNumbers(pos, deletedPos);
+  let counter;
+  let format;
   if (prefix) {
-    const existingCount = (pos || []).filter(p => p.vendorId == vendorId && p.poNumber?.startsWith(prefix)).length;
-    return `${prefix}${String(existingCount + 1).padStart(3, '0')}`;
+    counter = (pos || []).filter(p => p.vendorId == vendorId && p.poNumber?.startsWith(prefix)).length + 1;
+    format = (n) => `${prefix}${String(n).padStart(3, '0')}`;
+  } else {
+    counter = (pos || []).length + 1;
+    format = (n) => `PO-${year}-${String(n).padStart(3, '0')}`;
   }
-  return `PO-${year}-${String((pos || []).length + 1).padStart(3, '0')}`;
+  while (used.has(numberKey(format(counter)))) counter++;
+  return format(counter);
 }
 
 export const purchaseOrderTotal = (items) =>

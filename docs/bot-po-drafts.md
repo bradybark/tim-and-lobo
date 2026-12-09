@@ -91,3 +91,10 @@ says so and does nothing until the folder is reconnected.
 
 Lobo purchase orders, outgoing orders, and any bot-side API. Bots read data from the app's
 existing Cloud Sync backup file, not from this feature.
+
+## If an approved PO is deleted later
+
+Timothy's Toolbox purchase orders can be deleted from the order's edit screen (a typed
+confirmation is required). Deleting moves the PO to **Recently deleted**, where it can be
+restored. A bot-created PO keeps its `requestId` while deleted, so approving the same
+draft again never creates a second PO, and its PO number is not reused.

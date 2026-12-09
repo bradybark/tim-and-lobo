@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useRef } from 'react';
-import { Plus, Download, Upload, Check, Trash2, ArrowLeft, FileText, Calendar, DollarSign, Eye, Search, SlidersHorizontal, X } from 'lucide-react';
+import { Plus, Download, Upload, Check, Trash2, ArrowLeft, FileText, Calendar, DollarSign, Eye, Search, SlidersHorizontal, X, ArchiveRestore } from 'lucide-react';
 import { toast } from 'sonner';
 import { useTable } from '../hooks/useTable';
 import { SortableHeaderCell } from '../components/SortableHeaderCell';
@@ -10,7 +10,9 @@ import { getStoredDocumentFile, storeDocumentFile } from '../utils/documentStora
 import { formatDate, formatMoney, renderPurchaseOrder } from '../utils/printablePurchaseOrder';
 import { blobToDataUrl } from '../utils/imageDataUrl';
 import { filterPurchaseOrderList, preparePurchaseOrdersForList } from '../utils/purchaseOrderFilters';
-import { createBlankPurchaseOrder, finalizeNewPurchaseOrder, getNextPurchaseOrderNumber } from '../utils/purchaseOrders';
+import { createBlankPurchaseOrder, deletedOrderRecord, finalizeNewPurchaseOrder, getNextPurchaseOrderNumber } from '../utils/purchaseOrders';
+import { getPurchaseOrderDeleteBlock, sortDeletedPurchaseOrders } from '../utils/purchaseOrderDeletion';
+import DeletePurchaseOrderDialog from '../components/DeletePurchaseOrderDialog';
 
 const supportsCatalogPreview = globalThis.CSS?.supports('appearance', 'base-select') && globalThis.CSS.supports('selector(::picker(select))');
 
@@ -38,6 +40,7 @@ const PurchaseOrderSystem = ({
     pos, // List of PO documents
     updatePOs, // Function to update PO list
     posSavedInBrowser, liveBackup, autoBackup, filingPrintables,
+    deletedPos = [], deletePurchaseOrder, restoreDeletedPurchaseOrder, // safe delete + Recently deleted
     vendors,
     setVendors,
     skuImages,
@@ -103,6 +106,13 @@ const PurchaseOrderSystem = ({
     // --- Document Handling State ---
     const fileInputRef = useRef(null);
     const [receivingPO, setReceivingPO] = useState(null);
+
+    // --- Safe delete state ---
+    const [deleteTargetId, setDeleteTargetId] = useState(null);
+    const [deleteBusy, setDeleteBusy] = useState(false);
+    const [deleteError, setDeleteError] = useState('');
+    const [showDeleted, setShowDeleted] = useState(false);
+    const [restoringId, setRestoringId] = useState(null);
 
     // Filter out legacy POs
     const validPOs = useMemo(() => pos.filter(p => p.items && Array.isArray(p.items)), [pos]);
@@ -215,7 +225,48 @@ const PurchaseOrderSystem = ({
 
     // --- Handlers ---
 
-    const getNextPONumber = (vendorId) => getNextPurchaseOrderNumber({ vendors, pos, vendorId });
+    const getNextPONumber = (vendorId) => getNextPurchaseOrderNumber({ vendors, pos, deletedPos, vendorId });
+
+    const vendorNameFor = (po) => {
+        const vendor = vendors.find(v => v.id == po?.vendorId);
+        return vendor?.name?.name || vendor?.name || 'Unknown';
+    };
+
+    // The delete dialog always shows the SAVED order, never unsaved edits on screen.
+    const deleteTarget = deleteTargetId == null ? null : pos.find(p => p.id === deleteTargetId) || null;
+    const closeDeleteDialog = () => { setDeleteTargetId(null); setDeleteError(''); };
+
+    const handleRestoreDeleted = async (id) => {
+        if (!restoreDeletedPurchaseOrder || restoringId != null) return;
+        setRestoringId(id);
+        try {
+            const { po } = await restoreDeletedPurchaseOrder(id);
+            toast.success(`${po.poNumber} was restored to Purchase Orders.`);
+        } catch (error) {
+            toast.error(error?.code ? error.message : 'Chrome could not save the restore. Nothing was changed.');
+        } finally {
+            setRestoringId(null);
+        }
+    };
+
+    const handleConfirmDelete = async () => {
+        if (!deleteTarget || !deletePurchaseOrder || deleteBusy) return;
+        setDeleteBusy(true);
+        setDeleteError('');
+        try {
+            const { entry } = await deletePurchaseOrder(deleteTarget.id);
+            closeDeleteDialog();
+            setViewMode('list');
+            toast.success(`${entry.po.poNumber} moved to Recently deleted.`, {
+                duration: 15000,
+                action: { label: 'Undo', onClick: () => handleRestoreDeleted(entry.po.id) },
+            });
+        } catch (error) {
+            setDeleteError(error?.code ? error.message : 'Chrome could not save the delete. Nothing was changed.');
+        } finally {
+            setDeleteBusy(false);
+        }
+    };
 
     const handleCreateStart = () => {
         setSaveMessage('');
@@ -362,7 +413,7 @@ const PurchaseOrderSystem = ({
         if (po.poNumber.endsWith('-BO')) {
             finalPoNumber = po.poNumber.replace('-BO', '-1');
             let counter = 1;
-            while(pos.some(p => p.id !== po.id && p.poNumber === finalPoNumber)) {
+            while([...pos, ...deletedPos.map(deletedOrderRecord)].some(p => p.id !== po.id && p.poNumber === finalPoNumber)) {
                 counter++;
                 finalPoNumber = po.poNumber.replace('-BO', `-${counter}`);
             }
@@ -541,7 +592,10 @@ const PurchaseOrderSystem = ({
     // --- Render Functions ---
 
     if (viewMode === 'create') {
+        const savedPO = newPO.id ? pos.find(p => p.id === newPO.id) : null;
+        const deleteBlock = savedPO ? getPurchaseOrderDeleteBlock(savedPO) : '';
         return (
+            <>
             <fieldset disabled={isSavingPO} aria-label="Purchase order" className="min-w-0 bg-white dark:bg-gray-800 rounded-lg shadow p-6 max-w-5xl mx-auto space-y-6">
                 <div className="flex justify-between items-center border-b pb-4 dark:border-gray-700">
                     <h2 className="text-xl font-bold dark:text-white">{newPO.id ? 'Edit' : 'Create'} Purchase Order</h2>
@@ -899,7 +953,32 @@ const PurchaseOrderSystem = ({
                     <span role="status" className="text-sm text-gray-700 dark:text-gray-300">{saveMessage}</span>
                     <button type="button" disabled={isSavingPO} onClick={savePO} className="bg-indigo-600 text-white px-6 py-2 rounded shadow hover:bg-indigo-700 disabled:cursor-wait">{isSavingPO ? 'Saving…' : 'Save Purchase Order'}</button>
                 </div>
+
+                {savedPO && deletePurchaseOrder && (
+                    <section aria-labelledby="delete-po-heading" className="mt-10 space-y-2 rounded-lg border border-red-300 p-4 dark:border-red-800">
+                        <h3 id="delete-po-heading" className="text-sm font-semibold text-red-700 dark:text-red-300">Delete this order</h3>
+                        {deleteBlock ? (
+                            <p className="text-sm text-gray-700 dark:text-gray-300">{deleteBlock}</p>
+                        ) : (
+                            <>
+                                <p className="text-sm text-gray-700 dark:text-gray-300">
+                                    Moves the saved order to Recently deleted, where you can restore it. You will be asked to confirm first.
+                                </p>
+                                <button type="button" disabled={isSavingPO}
+                                    onClick={() => { setDeleteError(''); setDeleteTargetId(savedPO.id); }}
+                                    className="rounded border border-red-600 px-4 py-2 text-sm font-medium text-red-700 hover:bg-red-50 disabled:opacity-50 dark:border-red-500 dark:text-red-300 dark:hover:bg-red-950">
+                                    Delete order…
+                                </button>
+                            </>
+                        )}
+                    </section>
+                )}
             </fieldset>
+            {deleteTarget && (
+                <DeletePurchaseOrderDialog po={deleteTarget} vendorName={vendorNameFor(deleteTarget)} busy={deleteBusy}
+                    error={deleteError} onCancel={closeDeleteDialog} onConfirm={handleConfirmDelete} />
+            )}
+            </>
         );
     }
 
@@ -912,10 +991,51 @@ const PurchaseOrderSystem = ({
                     <h2 className="text-xl font-bold text-gray-900 dark:text-white">Purchase Orders</h2>
                     <p className="text-sm text-gray-500 dark:text-gray-400">Manage your vendor orders</p>
                 </div>
-                <button onClick={handleCreateStart} className="bg-indigo-600 text-white px-4 py-2 rounded flex items-center gap-2 hover:bg-indigo-700">
-                    <Plus className="w-4 h-4" /> New Order
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                    {restoreDeletedPurchaseOrder && (
+                        <button type="button" onClick={() => setShowDeleted(value => !value)} aria-expanded={showDeleted}
+                            className="px-4 py-2 rounded border border-gray-300 text-sm text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:text-gray-200 dark:hover:bg-gray-700">
+                            Recently deleted ({deletedPos.length})
+                        </button>
+                    )}
+                    <button onClick={handleCreateStart} className="bg-indigo-600 text-white px-4 py-2 rounded flex items-center gap-2 hover:bg-indigo-700">
+                        <Plus className="w-4 h-4" /> New Order
+                    </button>
+                </div>
             </div>
+
+            {showDeleted && restoreDeletedPurchaseOrder && (
+                <section aria-label="Recently deleted purchase orders" className="bg-white dark:bg-gray-800 rounded-lg shadow p-4 space-y-3">
+                    <h3 className="font-semibold text-gray-900 dark:text-white">Recently deleted</h3>
+                    <p className="text-sm text-gray-600 dark:text-gray-300">These orders are hidden from your list, reports and totals. Restore puts one back exactly as it was.</p>
+                    {deletedPos.length === 0 ? (
+                        <p className="text-sm text-gray-500 dark:text-gray-400">Nothing has been deleted.</p>
+                    ) : (
+                        <ul className="divide-y divide-gray-200 dark:divide-gray-700">
+                            {sortDeletedPurchaseOrders(deletedPos).map(entry => {
+                                const po = deletedOrderRecord(entry);
+                                const alreadyActive = pos.some(p => p.id === po?.id);
+                                return (
+                                    <li key={po?.id ?? entry.deletedAt} className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
+                                        <div className="min-w-0">
+                                            <p className="font-medium text-gray-900 dark:text-white">{po?.poNumber} · {vendorNameFor(po)}</p>
+                                            <p className="text-gray-500 dark:text-gray-400">
+                                                {po?.status} · {po?.orderDate ? formatDate(po.orderDate) : 'No date'} · {formatMoney(po?.totalAmount || 0)} · {(po?.items || []).length} line{(po?.items || []).length === 1 ? '' : 's'}
+                                                {entry.deletedAt ? ` · deleted ${new Date(entry.deletedAt).toLocaleString()}` : ''}
+                                            </p>
+                                            {alreadyActive && <p className="text-amber-700 dark:text-amber-300">An active order with the same record already exists, so this one cannot be restored.</p>}
+                                        </div>
+                                        <button type="button" disabled={restoringId != null || alreadyActive} onClick={() => handleRestoreDeleted(po.id)}
+                                            className="inline-flex items-center gap-2 rounded border border-gray-300 px-3 py-2 text-sm font-medium hover:bg-gray-50 disabled:opacity-50 dark:border-gray-600 dark:hover:bg-gray-700">
+                                            <ArchiveRestore className="w-4 h-4" /> Restore
+                                        </button>
+                                    </li>
+                                );
+                            })}
+                        </ul>
+                    )}
+                </section>
+            )}
 
             <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-4 space-y-4">
                 <div className="flex items-center gap-1 overflow-x-auto border-b border-gray-200 dark:border-gray-700">
