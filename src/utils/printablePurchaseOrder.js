@@ -30,6 +30,8 @@ export const renderPurchaseOrder = async (po, vendor, myCompany, companyLogo) =>
     const shipCity = po.shipCity || '';
     const shipState = po.shipState || '';
     const shipZip = po.shipZip || '';
+    const shipCountry = po.shipCountry || '';
+    const shipPhone = po.shipPhone || '';
 
     const billAddr = po.billAddress || '';
     const billAddr2 = po.billAddress2 || '';
@@ -138,7 +140,7 @@ export const renderPurchaseOrder = async (po, vendor, myCompany, companyLogo) =>
                 <div class="address-info">
                     ${escapeText(shipAddr)}${shipAddr ? '<br>' : ''}
                     ${shipAddr2 ? `${escapeText(shipAddr2)}<br>` : ''}
-                    ${escapeText(shipCity)}${shipCity && shipState ? ', ' : ''}${escapeText(shipState)} ${escapeText(shipZip)}
+                    ${escapeText(shipCity)}${shipCity && shipState ? ', ' : ''}${escapeText(shipState)} ${escapeText(shipZip)}${shipCountry ? `<br>${escapeText(shipCountry)}` : ''}${shipPhone ? `<br>${escapeText(shipPhone)}` : ''}
                 </div>
             </div>
             <div class="address-box">

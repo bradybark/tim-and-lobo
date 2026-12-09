@@ -788,6 +788,28 @@ const PurchaseOrderSystem = ({
                                 />
                             </div>
                         </div>
+                        {(newPO.shipCountry || newPO.shipPhone) && (
+                            <div className="grid grid-cols-2 gap-2">
+                                <div>
+                                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Country</label>
+                                    <input
+                                        type="text"
+                                        className="mt-1 block w-full rounded-md border-gray-300 dark:bg-gray-700 dark:border-gray-600 dark:text-white p-2 border"
+                                        value={newPO.shipCountry || ''}
+                                        onChange={(e) => setNewPO({ ...newPO, shipCountry: e.target.value })}
+                                    />
+                                </div>
+                                <div>
+                                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Phone</label>
+                                    <input
+                                        type="text"
+                                        className="mt-1 block w-full rounded-md border-gray-300 dark:bg-gray-700 dark:border-gray-600 dark:text-white p-2 border"
+                                        value={newPO.shipPhone || ''}
+                                        onChange={(e) => setNewPO({ ...newPO, shipPhone: e.target.value })}
+                                    />
+                                </div>
+                            </div>
+                        )}
                     </div>
 
                     {/* Bill To */}

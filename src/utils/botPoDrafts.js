@@ -18,7 +18,17 @@ export const PO_DRAFT_MAX_ITEMS = 200;
 const TOP_LEVEL_FIELDS = new Set([
   'schemaVersion', 'requestId', 'org', 'createdBy', 'createdAt',
   'vendorId', 'vendorName', 'orderDate', 'items', 'notes',
+  'shipTo', 'dropShip', 'paymentTerms',
 ]);
+const SHIP_TO_FIELDS = new Set(['name', 'lines', 'city', 'state', 'zip', 'country', 'phone']);
+// Max lengths for shipTo text. A PO stores two street lines (shipAddress, shipAddress2).
+const SHIP_TO_LIMITS = { name: 200, line: 200, city: 100, state: 50, zip: 20, country: 100, phone: 50 };
+export const SHIP_TO_MAX_LINES = 2;
+// The payment terms the PO form offers (termOptions in PurchaseOrderSystem.jsx),
+// plus "Net N" for any other number of days, which the form calls "Custom".
+export const PAYMENT_TERMS_OPTIONS = ['Due on Receipt', 'Net 15', 'Net 30', 'Net 45', 'Net 60'];
+const NET_TERMS_PATTERN = /^Net ([1-9]\d{0,2})$/;
+const MAX_NET_DAYS = 365;
 const ITEM_FIELDS = new Set(['sku', 'description', 'qty', 'unitPrice']);
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{7,99}$/;
 const MAX_QTY = 1_000_000;
@@ -28,6 +38,50 @@ const isPlainObject = (value) => value !== null && typeof value === 'object' && 
 const isFiniteNumber = (value) => typeof value === 'number' && Number.isFinite(value);
 const normalize = (value) => String(value ?? '').trim().toLocaleLowerCase();
 const vendorDisplayName = (vendor) => vendor?.name?.name || vendor?.name || '';
+
+// Maps a paymentTerms string to the PO's termType / termDays. Returns null for
+// anything the PO cannot represent.
+export function parsePaymentTerms(value) {
+  if (typeof value !== 'string') return null;
+  if (PAYMENT_TERMS_OPTIONS.includes(value)) return { termType: value, termDays: 0 };
+  const match = NET_TERMS_PATTERN.exec(value);
+  if (!match) return null;
+  const days = Number(match[1]);
+  return days >= 1 && days <= MAX_NET_DAYS ? { termType: 'Custom', termDays: days } : null;
+}
+
+// Trimmed ship-to text, or '' when a field is missing.
+const shipText = (value) => (typeof value === 'string' ? value.trim() : '');
+
+function validateShipTo(shipTo, dropShip, errors) {
+  if (!isPlainObject(shipTo)) { errors.push('shipTo must be an object.'); return; }
+  for (const key of Object.keys(shipTo)) {
+    if (!SHIP_TO_FIELDS.has(key)) errors.push(`shipTo: unknown field "${key}".`);
+  }
+  for (const key of ['name', 'city', 'state', 'zip', 'country', 'phone']) {
+    const value = shipTo[key];
+    if (value === undefined) continue;
+    if (typeof value !== 'string' || value.length > SHIP_TO_LIMITS[key]) {
+      errors.push(`shipTo.${key} must be text of ${SHIP_TO_LIMITS[key]} characters or fewer.`);
+    }
+  }
+  if (typeof shipTo.name === 'string' && shipTo.name.trim() && dropShip !== true) {
+    errors.push('shipTo.name is only used for drop ship orders. Set dropShip to true or leave name out.');
+  }
+  if (dropShip === true && !shipText(shipTo.name)) errors.push('shipTo.name is required when dropShip is true.');
+  if (!Array.isArray(shipTo.lines) || shipTo.lines.length === 0) {
+    errors.push('shipTo.lines must be a list of 1-2 street address lines.');
+  } else if (shipTo.lines.length > SHIP_TO_MAX_LINES) {
+    errors.push(`shipTo.lines may hold at most ${SHIP_TO_MAX_LINES} lines (the PO has two address lines).`);
+  } else {
+    shipTo.lines.forEach((value, index) => {
+      if (typeof value !== 'string' || !value.trim() || value.length > SHIP_TO_LIMITS.line) {
+        errors.push(`shipTo.lines[${index}] must be non-empty text of ${SHIP_TO_LIMITS.line} characters or fewer.`);
+      }
+    });
+  }
+  if (typeof shipTo.city !== 'string' || !shipTo.city.trim()) errors.push('shipTo.city is required.');
+}
 
 function isRealDate(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
@@ -70,6 +124,13 @@ export function validatePoDraft(raw) {
   if (raw.orderDate !== undefined && !isRealDate(raw.orderDate)) errors.push('orderDate must be a real date as YYYY-MM-DD.');
   if (raw.notes !== undefined && (typeof raw.notes !== 'string' || raw.notes.length > 2000)) {
     errors.push('notes must be text of 2000 characters or fewer.');
+  }
+
+  if (raw.dropShip !== undefined && typeof raw.dropShip !== 'boolean') errors.push('dropShip must be true or false.');
+  if (raw.shipTo !== undefined) validateShipTo(raw.shipTo, raw.dropShip, errors);
+  else if (raw.dropShip === true) errors.push('shipTo is required when dropShip is true.');
+  if (raw.paymentTerms !== undefined && !parsePaymentTerms(raw.paymentTerms)) {
+    errors.push(`paymentTerms must be one of ${PAYMENT_TERMS_OPTIONS.map(t => `"${t}"`).join(', ')}, or "Net N" with N from 1 to ${MAX_NET_DAYS}.`);
   }
 
   if (!Array.isArray(raw.items) || raw.items.length === 0) {
@@ -148,6 +209,44 @@ export function matchItems(draft, vendor) {
   });
 }
 
+// What the card shows for a draft's ship-to: the text exactly as it will be stored.
+function shipToSummary(draft) {
+  const { shipTo } = draft;
+  return {
+    dropShip: draft.dropShip === true,
+    name: shipText(shipTo.name),
+    lines: (shipTo.lines || []).map(shipText),
+    city: shipText(shipTo.city),
+    state: shipText(shipTo.state),
+    zip: shipText(shipTo.zip),
+    country: shipText(shipTo.country),
+    phone: shipText(shipTo.phone),
+  };
+}
+
+// The PO fields a draft's optional shipTo / dropShip / paymentTerms set. A draft
+// without them returns {} so the blank PO's defaults (company ship-to, Due on
+// Receipt, not a drop ship) are left exactly as they are. Bill To is never set here.
+function optionalPurchaseOrderFields(draft) {
+  const fields = {};
+  if (draft.shipTo) {
+    const ship = shipToSummary(draft);
+    Object.assign(fields, {
+      isDropShip: ship.dropShip,
+      dropShipRecipient: ship.dropShip ? ship.name : '',
+      shipAddress: ship.lines[0] || '',
+      shipAddress2: ship.lines[1] || '',
+      shipCity: ship.city,
+      shipState: ship.state,
+      shipZip: ship.zip,
+    });
+    if (ship.country) fields.shipCountry = ship.country;
+    if (ship.phone) fields.shipPhone = ship.phone;
+  }
+  if (draft.paymentTerms !== undefined) Object.assign(fields, parsePaymentTerms(draft.paymentTerms));
+  return fields;
+}
+
 // Everything the Bot drafts tab shows for one valid draft.
 export function analyzePoDraft(draft, { vendors, pos }) {
   const vendorMatch = matchVendor(draft, vendors);
@@ -162,6 +261,8 @@ export function analyzePoDraft(draft, { vendors, pos }) {
   return {
     vendorMatch,
     items,
+    shipTo: draft.shipTo ? shipToSummary(draft) : null,
+    paymentTerms: draft.paymentTerms ?? null,
     missingPrices,
     total,
     unmatchedSkus: items.filter(i => !i.skuMatched).length,
@@ -209,6 +310,7 @@ export function buildPurchaseOrderFromDraft(draft, { vendors, pos, deletedPos = 
       qty: item.qty,
       unitPrice: item.unitPrice,
     })),
+    ...optionalPurchaseOrderFields(draft),
     sourceRequestId: draft.requestId,
     createdBy: draft.createdBy,
   };

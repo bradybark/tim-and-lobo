@@ -36,6 +36,18 @@ function ProblemCard({ fileName, title, messages }) {
   );
 }
 
+function ShipToSummary({ shipTo }) {
+  const cityLine = [[shipTo.city, shipTo.state].filter(Boolean).join(', '), shipTo.zip].filter(Boolean).join(' ');
+  const lines = [shipTo.dropShip ? shipTo.name : '', ...shipTo.lines, cityLine, shipTo.country, shipTo.phone && `Phone ${shipTo.phone}`].filter(Boolean);
+  return (
+    <div>
+      <p><strong>Ship To</strong> · {shipTo.dropShip ? 'Drop ship order' : 'Not a drop ship; replaces the default ship-to address'}</p>
+      <address className="whitespace-pre-line break-words pl-3 text-sm not-italic">{lines.join('\n')}</address>
+      <p className={muted}>Bill To stays your company address.</p>
+    </div>
+  );
+}
+
 function DraftCard({ entry, vendors, orders, busy, onDecide }) {
   const [reason, setReason] = useState('');
   const { file, draft, errors } = entry;
@@ -61,6 +73,8 @@ function DraftCard({ entry, vendors, orders, busy, onDecide }) {
         <p className={muted}>Request ID <code>{draft.requestId}</code></p>
       </header>
       <p>Vendor · {vendorMatch.status === 'matched' ? vendorLabel : vendorMatch.message}</p>
+      {analysis.paymentTerms && <p>Payment terms · {analysis.paymentTerms}</p>}
+      {analysis.shipTo && <ShipToSummary shipTo={analysis.shipTo} />}
       <div className="overflow-x-auto">
         <table className="w-full text-left text-sm">
           <thead className="bg-gray-50 text-gray-600 dark:bg-gray-700 dark:text-gray-200">

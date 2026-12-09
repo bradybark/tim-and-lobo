@@ -58,10 +58,76 @@ it to `.json` when complete, so the app never reads a half-written draft.
 | `orderDate` | Optional `YYYY-MM-DD`. Defaults to the day it is approved. |
 | `items` | 1-200 lines. Each: `sku` (required), `description` (optional), `qty` (number > 0), `unitPrice` (number >= 0, or `null` if unknown). |
 | `notes` | Optional, up to 2000 characters. |
+| `shipTo` | Optional. A ship-to address that replaces the default one (the company profile address). See **Ship To, drop ship and payment terms** below. Omit it to keep the default. |
+| `dropShip` | Optional boolean. `true` marks the PO as a drop ship order and **requires** `shipTo` with a `name`. Default `false`. |
+| `paymentTerms` | Optional. `"Due on Receipt"`, `"Net 15"`, `"Net 30"`, `"Net 45"`, `"Net 60"`, or `"Net N"` for any other number of days from 1 to 365. Omit it to get the app default, `Due on Receipt`. |
 
 Unknown fields are rejected. Files over 256 KB, files that are not valid JSON, and files
 that break any rule above are shown in the tab as **Invalid draft** with the reasons.
 They are never approved, moved or deleted by the app.
+
+## Ship To, drop ship and payment terms
+
+All three fields are optional, so every draft written before they existed is still valid
+and approves exactly as before. **Bill To is never part of a draft**: it always stays the
+pre-filled company address.
+
+`shipTo` is an object. Unknown keys inside it are rejected.
+
+| `shipTo` key | Rules | Goes to the PO field |
+| --- | --- | --- |
+| `name` | Text, up to 200 characters. **Required** when `dropShip` is `true`; not allowed otherwise. | `dropShipRecipient` (the "Recipient Name / Company" of a drop ship order) |
+| `lines` | **Required.** List of 1-2 street lines, each non-empty text up to 200 characters. The PO has two address lines. | `shipAddress`, `shipAddress2` |
+| `city` | **Required.** Text, up to 100 characters. | `shipCity` |
+| `state` | Optional text, up to 50 characters. | `shipState` |
+| `zip` | Optional text, up to 20 characters. | `shipZip` |
+| `country` | Optional text, up to 100 characters. | `shipCountry` (new optional PO field) |
+| `phone` | Optional text, up to 50 characters. | `shipPhone` (new optional PO field) |
+
+When `shipTo` is present, every Ship To field on the PO is replaced by it. A key you leave
+out becomes empty instead of keeping the company default, so you never get a mixed address.
+`shipCountry` and `shipPhone` exist on the PO only when the draft supplied them, are printed
+under the Ship To city line, and can be edited in the PO form.
+
+`dropShip: true` sets `isDropShip` on the PO, and the printed PO shows `shipTo.name` as the
+Ship To name. `dropShip: true` without `shipTo` is rejected.
+
+`paymentTerms` sets the PO's `termType` and `termDays`. The app has **no per-vendor default
+terms**: a PO always starts as `Due on Receipt`. So a bot must send `paymentTerms` on every
+draft whose vendor should not be `Due on Receipt`. `"Net N"` for a number of days other than
+15, 30, 45 and 60 is stored as the form's `Custom` terms with that many days.
+
+### Example: drop ship order with terms
+
+```json
+{
+  "schemaVersion": 1,
+  "requestId": "bf-20261208-0002",
+  "org": "timothy",
+  "createdBy": "Business Finance",
+  "createdAt": "2026-12-08T21:15:00-05:00",
+  "vendorName": "Example Vendor",
+  "orderDate": "2026-12-08",
+  "items": [
+    { "sku": "EXAMPLE-1", "description": "Example item", "qty": 2, "unitPrice": 41.5 }
+  ],
+  "notes": "Drop ship for customer order #1234.",
+  "dropShip": true,
+  "shipTo": {
+    "name": "Example Customer LLC",
+    "lines": ["100 Sample Road", "Suite 4"],
+    "city": "Springfield",
+    "state": "IL",
+    "zip": "62701",
+    "country": "USA",
+    "phone": "555-0100"
+  },
+  "paymentTerms": "Net 30"
+}
+```
+
+The Bot drafts card shows the terms and the full ship-to address (with a "Drop ship order"
+label) before you approve.
 
 ## What the owner sees and what Approve does
 
@@ -74,7 +140,8 @@ PO was already created from that `requestId`. It then:
 
 1. Appends one new PO to the Timothy's purchase-order list, using the same record shape as
    the manual "new purchase order" form, with status `Draft` and the next PO number for that
-   vendor. Two optional fields are added: `sourceRequestId` and `createdBy`.
+   vendor. Two optional fields are added: `sourceRequestId` and `createdBy`. A draft's optional
+   `shipTo`, `dropShip` and `paymentTerms` are applied on top (see above).
    Existing POs are never changed or removed.
 2. Moves the draft file to `po-drafts/approved/`.
 
