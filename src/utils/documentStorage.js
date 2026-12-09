@@ -72,7 +72,7 @@ const getBusinessYear = (businessDate) => {
   throw new Error('A valid PO or invoice business date is required before storing a document.');
 };
 
-const ensurePermission = async (rootHandle, mode = 'readwrite', requestIfNeeded = true) => {
+export const ensurePermission = async (rootHandle, mode = 'readwrite', requestIfNeeded = true) => {
   if (!rootHandle) {
     throw new Error('Connect the document-storage root in Settings before uploading documents.');
   }
@@ -92,7 +92,7 @@ const ensurePermission = async (rootHandle, mode = 'readwrite', requestIfNeeded 
 const getOrCreateDirectory = async (parentHandle, name) =>
   parentHandle.getDirectoryHandle(name, { create: true });
 
-const walkDirectories = async (rootHandle, segments, create = false) => {
+export const walkDirectories = async (rootHandle, segments, create = false) => {
   let current = rootHandle;
   for (const segment of segments) {
     current = await current.getDirectoryHandle(segment, create ? { create: true } : undefined);
@@ -100,7 +100,7 @@ const walkDirectories = async (rootHandle, segments, create = false) => {
   return current;
 };
 
-const readOptionalFile = async (directory, name) => {
+export const readOptionalFile = async (directory, name) => {
   try {
     return await (await directory.getFileHandle(name)).getFile();
   } catch (error) {
@@ -109,7 +109,7 @@ const readOptionalFile = async (directory, name) => {
   }
 };
 
-const writeFile = async (directoryHandle, fileName, contents, onlyIfEmpty = false) => {
+export const writeFile = async (directoryHandle, fileName, contents, onlyIfEmpty = false) => {
   const fileHandle = await directoryHandle.getFileHandle(fileName, { create: true });
   const writable = await fileHandle.createWritable(onlyIfEmpty ? { mode: 'exclusive' } : undefined);
   try {
@@ -132,7 +132,7 @@ const extensionFor = (file) => {
 const limitPathSegment = (value, fallback, maxLength) =>
   sanitizePathSegment(value, fallback).slice(0, maxLength).replace(/[. -]+$/g, '') || fallback;
 
-const checksumSha256 = async (file) => {
+export const checksumSha256 = async (file) => {
   if (!globalThis.crypto?.subtle) return null;
   const digest = await globalThis.crypto.subtle.digest('SHA-256', await file.arrayBuffer());
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -247,6 +247,7 @@ export const storeDocumentFile = async ({
   file,
   metadata = {},
   preservePrintable = false,
+  botInvoiceKey,
 }) => {
   await ensurePermission(rootHandle, 'readwrite', !preservePrintable);
   if (!(file instanceof Blob)) throw new Error('A valid document file is required.');
@@ -258,7 +259,9 @@ export const storeDocumentFile = async ({
   const safeArea = sanitizePathSegment(area, 'originals');
   const extension = extensionFor(file);
   const baseName = String(file.name || `${documentType}.${extension}`).replace(/\.[^.]+$/, '');
-  const fileName = `${limitPathSegment(baseName, documentType, 64)}.${extension}`;
+  if (botInvoiceKey && !/^[a-f0-9]{64}$/.test(botInvoiceKey)) throw new Error('Invalid invoice file key.');
+  const fileName = botInvoiceKey ? `bot-${botInvoiceKey}.pdf` : `${limitPathSegment(baseName, documentType, 64)}.${extension}`;
+  const preserveExisting = preservePrintable || Boolean(botInvoiceKey);
 
   // Keep the physical path compact. OneDrive roots are often already deeply
   // nested, and the older descriptive hierarchy could exceed Windows' path
@@ -274,9 +277,14 @@ export const storeDocumentFile = async ({
     safeArea,
   ];
   const directoryHandle = await walkDirectories(rootHandle, directorySegments, true);
-  const existingFile = preservePrintable ? await readOptionalFile(directoryHandle, fileName) : null;
+  const existingFile = preserveExisting ? await readOptionalFile(directoryHandle, fileName) : null;
   let storedFile = file;
-  if (existingFile?.size) {
+  if (existingFile?.size && botInvoiceKey) {
+    if (await checksumSha256(existingFile) !== await checksumSha256(file)) {
+      throw new Error('The stored invoice differs from the reviewed PDF.');
+    }
+    storedFile = existingFile;
+  } else if (existingFile?.size) {
     // A previous run can finish the HTML before the manifest or database commits.
     const title = (await existingFile.text()).match(/<title>([\s\S]*?)<\/title>/i)?.[1];
     const escapedLabel = String(recordLabel).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
@@ -285,7 +293,7 @@ export const storeDocumentFile = async ({
     }
     storedFile = existingFile;
   } else {
-    await writeFile(directoryHandle, fileName, file, preservePrintable);
+    await writeFile(directoryHandle, fileName, file, preserveExisting);
   }
 
   const storedAt = new Date().toISOString();
@@ -315,8 +323,8 @@ export const storeDocumentFile = async ({
     storedAt,
   };
   const recordDirectory = await walkDirectories(rootHandle, recordDirectorySegments, true);
-  let manifestName = 'record.json';
-  let existingManifest = preservePrintable ? await readOptionalFile(recordDirectory, manifestName) : null;
+  let manifestName = botInvoiceKey ? fileName + '.json' : 'record.json';
+  let existingManifest = preserveExisting ? await readOptionalFile(recordDirectory, manifestName) : null;
   if (existingManifest?.size) {
     const prior = JSON.parse(await existingManifest.text());
     if (prior.file?.relativePath !== relativePath) {
@@ -325,7 +333,7 @@ export const storeDocumentFile = async ({
     }
   }
   if (!existingManifest?.size) {
-    await writeFile(recordDirectory, manifestName, new Blob([JSON.stringify(manifest, null, 2)], { type: 'application/json' }), preservePrintable);
+    await writeFile(recordDirectory, manifestName, new Blob([JSON.stringify(manifest, null, 2)], { type: 'application/json' }), preserveExisting);
   } else {
     const prior = JSON.parse(await existingManifest.text());
     if (prior.file?.relativePath !== relativePath || String(prior.record?.id) !== String(recordId)) {
@@ -335,6 +343,7 @@ export const storeDocumentFile = async ({
 
   return {
     storageVersion: 2,
+    ...(botInvoiceKey && { botInvoiceKey }),
     relativePath,
     manifestPath: [...recordDirectorySegments, manifestName].join('/'),
     routing: {
@@ -357,6 +366,18 @@ export const storeDocumentFile = async ({
     storedAt,
   };
 };
+
+// Manual receiving and bot intake file vendor originals with identical routing.
+export function storeVendorInvoiceFile({ rootHandle, orgKey, po, poNumber = po.poNumber, vendor, invoiceDate, file, botInvoiceKey }) {
+  const vendorName = typeof vendor?.name === 'string' ? vendor.name : vendor?.name?.name;
+  return storeDocumentFile({
+    rootHandle, orgKey, partyType: 'vendors', partyId: vendor?.id ?? po.vendorId,
+    partyName: vendorName || 'Unknown Vendor', businessDate: invoiceDate, direction: 'incoming',
+    documentType: 'invoices', recordId: po.id, recordLabel: `invoice-${poNumber}`,
+    area: 'originals', file, botInvoiceKey,
+    metadata: { vendorId: po.vendorId, purchaseOrderNumber: poNumber, invoiceDate },
+  });
+}
 
 export const getStoredDocumentFile = async (rootHandle, storageReference, requestIfNeeded = true) => {
   await ensurePermission(rootHandle, 'read', requestIfNeeded);

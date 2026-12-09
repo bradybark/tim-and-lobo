@@ -6,11 +6,11 @@ import { SortableHeaderCell } from '../components/SortableHeaderCell';
 import { VendorCell } from '../components/VendorCell';
 import { OrderLocationKey, OrderLocations } from '../components/PurchaseOrderLocations';
 import { matchingOrderBackups, printablePOPath } from '../utils/purchaseOrderLocations';
-import { getStoredDocumentFile, storeDocumentFile } from '../utils/documentStorage';
+import { getStoredDocumentFile, storeVendorInvoiceFile } from '../utils/documentStorage';
 import { formatDate, formatMoney, renderPurchaseOrder } from '../utils/printablePurchaseOrder';
 import { blobToDataUrl } from '../utils/imageDataUrl';
 import { filterPurchaseOrderList, preparePurchaseOrdersForList } from '../utils/purchaseOrderFilters';
-import { createBlankPurchaseOrder, deletedOrderRecord, finalizeNewPurchaseOrder, getNextPurchaseOrderNumber } from '../utils/purchaseOrders';
+import { createBlankPurchaseOrder, deletedOrderRecord, finalizeNewPurchaseOrder, getNextPurchaseOrderNumber, invoiceDueDate, mergePurchaseOrderEdit } from '../utils/purchaseOrders';
 import { getPurchaseOrderDeleteBlock, sortDeletedPurchaseOrders } from '../utils/purchaseOrderDeletion';
 import DeletePurchaseOrderDialog from '../components/DeletePurchaseOrderDialog';
 
@@ -212,15 +212,6 @@ const PurchaseOrderSystem = ({
 
     // --- Helpers ---
 
-    // Calculate term days from termType
-    const getTermDays = (termType, customDays) => {
-        if (termType === 'Due on Receipt') return 0;
-        if (termType === 'Custom') return Number(customDays) || 0;
-        // Parse "Net XX" format
-        const match = termType?.match(/Net (\d+)/);
-        return match ? parseInt(match[1], 10) : 0;
-    };
-
     const generatePOHtml = (po, vendor) => renderPurchaseOrder(po, vendor, myCompany, companyLogo);
 
     // --- Handlers ---
@@ -347,7 +338,7 @@ const PurchaseOrderSystem = ({
             await updatePOs(current => {
                 if (!isUpdate) return [...current, finalPO];
                 if (!current.some(po => po.id === finalPO.id)) throw new Error('The original order was removed.');
-                return current.map(po => po.id === finalPO.id ? { ...po, ...finalPO } : po);
+                return current.map(po => po.id === finalPO.id ? mergePurchaseOrderEdit(po, finalPO) : po);
             });
             setViewMode('list');
             toast.success(`Purchase order ${finalPO.poNumber} saved in this browser.`);
@@ -364,21 +355,18 @@ const PurchaseOrderSystem = ({
     };
 
     const handleMarkPaid = (poId) => {
-        updatePOs(pos.map(p => p.id === poId ? { ...p, status: 'Paid' } : p));
+        updatePOs(current => current.map(p => p.id === poId ? { ...p, status: 'Paid' } : p));
     };
 
     const handleUndoPaid = (poId) => {
-        updatePOs(pos.map(p => p.id === poId ? { ...p, status: 'Received' } : p));
+        updatePOs(current => current.map(p => p.id === poId ? { ...p, status: 'Received' } : p));
     };
 
     const handleUpdateInvoiceDate = (poId, newInvoiceDate) => {
-        updatePOs(pos.map(p => {
+        updatePOs(current => current.map(p => {
             if (p.id === poId) {
                 // Recalculate due date based on new invoice date and terms
-                const termsDays = getTermDays(p.termType, p.termDays);
-                const iDate = new Date(newInvoiceDate);
-                iDate.setDate(iDate.getDate() + termsDays);
-                const dueDate = !isNaN(iDate.getTime()) ? iDate.toISOString().split('T')[0] : '';
+                const dueDate = invoiceDueDate(newInvoiceDate, p.termType, p.termDays);
                 return { ...p, invoiceDate: newInvoiceDate, dueDate };
             }
             return p;
@@ -440,25 +428,8 @@ const PurchaseOrderSystem = ({
 
             try {
                 const vendor = vendors.find(v => v.id == po.vendorId);
-                const vendorName = typeof vendor?.name === 'object' ? vendor.name.name : vendor?.name;
-                const storageReference = await storeDocumentFile({
-                    rootHandle: documentStorageRootHandle,
-                    orgKey,
-                    partyType: 'vendors',
-                    partyId: vendor?.id ?? po.vendorId,
-                    partyName: vendorName || 'Unknown Vendor',
-                    businessDate: invoiceDate,
-                    direction: 'incoming',
-                    documentType: 'invoices',
-                    recordId: po.id,
-                    recordLabel: `invoice-${finalPoNumber}`,
-                    area: 'originals',
-                    file,
-                    metadata: {
-                        vendorId: po.vendorId,
-                        purchaseOrderNumber: finalPoNumber,
-                        invoiceDate,
-                    },
+                const storageReference = await storeVendorInvoiceFile({
+                    rootHandle: documentStorageRootHandle, orgKey, po, poNumber: finalPoNumber, vendor, invoiceDate, file,
                 });
                 newDoc = {
                     id: Date.now(),
@@ -477,10 +448,7 @@ const PurchaseOrderSystem = ({
             }
         }
 
-        const termsDays = getTermDays(po.termType, po.termDays);
-        const iDate = new Date(invoiceDate);
-        iDate.setDate(iDate.getDate() + termsDays);
-        const dueDate = !isNaN(iDate.getTime()) ? iDate.toISOString().split('T')[0] : '';
+        const dueDate = invoiceDueDate(invoiceDate, po.termType, po.termDays);
 
         const updatedOriginalItems = items
             .filter(item => item.receivedQty > 0)
@@ -491,18 +459,16 @@ const PurchaseOrderSystem = ({
             
         const originalTotal = updatedOriginalItems.reduce((sum, item) => sum + (item.qty * item.unitPrice), 0);
 
-        const updatedOriginalPo = {
-            ...po,
+        const receivedFields = {
             poNumber: finalPoNumber,
             items: updatedOriginalItems,
             totalAmount: originalTotal,
             status: 'Received',
-            invoiceDate: invoiceDate,
-            dueDate: dueDate,
-            documents: newDoc ? [...(po.documents || []), newDoc] : (po.documents || [])
+            invoiceDate,
+            dueDate,
         };
 
-        let newPOsList = pos.map(p => p.id === po.id ? updatedOriginalPo : p);
+        let backorderPo;
 
         if (hasBackorders) {
             const backorderItems = items
@@ -519,7 +485,7 @@ const PurchaseOrderSystem = ({
                 boNumber = `${boNumber}-BO`;
             }
 
-            const backorderPo = {
+            backorderPo = {
                 ...po,
                 id: Date.now() + 1,
                 poNumber: boNumber,
@@ -532,10 +498,22 @@ const PurchaseOrderSystem = ({
                 documents: []
             };
 
-            newPOsList = [...newPOsList, backorderPo];
+            for (const key of ['invoiceNumber', 'shipDate', 'carrier', 'tracking']) delete backorderPo[key];
         }
 
-        updatePOs(newPOsList);
+        try {
+            await updatePOs(current => {
+                if (!current.some(order => order.id === po.id)) throw new Error('The original order was removed.');
+                const received = current.map(order => order.id === po.id ? {
+                    ...order, ...receivedFields,
+                    documents: newDoc ? [...(order.documents || []), newDoc] : (order.documents || []),
+                } : order);
+                return backorderPo ? [...received, backorderPo] : received;
+            });
+        } catch (error) {
+            toast.error(error.message || 'Could not save the received PO.');
+            return;
+        }
         
         setReceivingPO(null);
         toast.success(hasBackorders ? "Invoice matched & Backorder PO created" : "Invoice matched & PO Received");
@@ -1233,6 +1211,12 @@ const PurchaseOrderSystem = ({
                                                     <Download className="w-3 h-3" /> PO
                                                 </button>
                                             )}
+                                            <div className="max-w-60 whitespace-normal break-words text-xs text-gray-600 dark:text-gray-300">
+                                                {po.invoiceNumber && <p>Invoice # {po.invoiceNumber}</p>}
+                                                {po.shipDate && <p>Shipped {formatDate(po.shipDate)}</p>}
+                                                {po.carrier && <p>Carrier · {po.carrier}</p>}
+                                                {po.tracking && <p>Tracking · {po.tracking}</p>}
+                                            </div>
                                         </td>
                                         <td className="px-6 py-4 whitespace-nowrap text-sm">
                                             {po.status === 'Paid' ? (

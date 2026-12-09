@@ -107,6 +107,16 @@ export function sortDeletedPurchaseOrders(deletedPos) {
 // ---- Backup / Cloud Sync helpers -------------------------------------------
 export const DELETED_POS_BACKUP_KEY = 'deletedPOs';
 
+export function purchaseOrderBackupFields(pos, deletedPos) {
+  return { pos, [DELETED_POS_BACKUP_KEY]: deletedPos };
+}
+
+export function purchaseOrdersFromBackup(backup, current, forceOverwrite = false) {
+  const orders = backup?.pos;
+  if (!Array.isArray(orders) || (!forceOverwrite && !orders.length && asList(current).length)) return undefined;
+  return orders;
+}
+
 // Which value import should apply for deletedPOs, or undefined to change nothing.
 // Mirrors the other lists: a backup without the key (any backup made before this
 // feature) is ignored, and an empty list never wipes existing entries unless the

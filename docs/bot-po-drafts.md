@@ -8,6 +8,8 @@ change existing data, and never place orders or move money.
 This repository is public. Never put real vendor data, prices, secrets or login
 emails in the repo, in examples or in tests.
 
+The Bot drafts tab also accepts vendor invoices for existing orders. [Bot invoice intake](bot-po-invoices.md)
+
 ## Where bots drop files
 
 ```

@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import { analyzePoDraft, appendDraftPurchaseOrder, DraftApprovalError, parsePoDraftText } from '../utils/botPoDrafts';
 import { deletedOrderRecord } from '../utils/purchaseOrders';
 import { getPoDraftFolderPath, hasDocumentStoragePermission, listPoDraftFiles, movePoDraftFile } from '../utils/documentStorage';
+import BotInvoicesSection from './BotInvoicesSection';
 import { formatMoney } from '../utils/printablePurchaseOrder';
 
 const panel = 'space-y-3 rounded-lg bg-white p-4 shadow dark:bg-gray-800';
@@ -134,7 +135,7 @@ function DraftCard({ entry, vendors, orders, busy, onDecide }) {
   );
 }
 
-function DraftFolder({ pos, deletedPos, updatePOs, vendors, myCompany, documentStorageRootHandle: rootHandle, orgKey }) {
+function DraftFolder({ pos, deletedPos, readOrders, updatePOs, vendors, myCompany, documentStorageRootHandle: rootHandle, orgKey }) {
   const [revision, setRevision] = useState(0);
   const [listing, setListing] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -238,7 +239,7 @@ function DraftFolder({ pos, deletedPos, updatePOs, vendors, myCompany, documentS
   if (disconnected) {
     content = (
       <div className={panel}>
-        <p>{rootHandle ? 'Reconnect' : 'Connect'} the document-storage folder in Settings to review bot PO drafts.</p>
+        <p>{rootHandle ? 'Reconnect' : 'Connect'} the document-storage folder in Settings to review bot PO drafts and invoices.</p>
         {rootHandle && <button type="button" className={secondary} onClick={reconnect}><FolderOpen size={16} /> Reconnect folder</button>}
       </div>
     );
@@ -259,18 +260,22 @@ function DraftFolder({ pos, deletedPos, updatePOs, vendors, myCompany, documentS
   }
 
   return (
-    <section className="space-y-4 text-gray-900 dark:text-gray-100">
-      <header className={`${panel} flex flex-wrap items-center justify-between gap-3`}>
-        <div>
-          <h2 className="text-xl font-bold">Bot PO drafts</h2>
-          <p className={`break-all ${muted}`}>{getPoDraftFolderPath(rootHandle, orgKey)}</p>
-        </div>
-        {!disconnected && <button type="button" className={secondary} disabled={busy || !current} onClick={refresh}>
-          <RefreshCw size={16} /> Refresh
-        </button>}
-      </header>
-      {content}
-    </section>
+    <div className="space-y-6 text-gray-900 dark:text-gray-100">
+      <section className="space-y-4">
+        <header className={`${panel} flex flex-wrap items-center justify-between gap-3`}>
+          <div>
+            <h2 className="text-xl font-bold">Bot PO drafts</h2>
+            <p className={`break-all ${muted}`}>{getPoDraftFolderPath(rootHandle, orgKey)}</p>
+          </div>
+          {!disconnected && <button type="button" className={secondary} disabled={busy || !current} onClick={refresh}>
+            <RefreshCw size={16} /> Refresh
+          </button>}
+        </header>
+        {content}
+      </section>
+      {!disconnected && <BotInvoicesSection rootHandle={rootHandle} orgKey={orgKey} revision={revision}
+        refresh={refresh} vendors={vendors} readOrders={readOrders} updatePOs={updatePOs} />}
+    </div>
   );
 }
 

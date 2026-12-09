@@ -34,7 +34,7 @@ import {
 import { hasFeature, getPoComponent } from '../utils/orgConfig';
 import { optimizeImageLibrary } from '../utils/imageOptimizer';
 import { createSnapshotUrl, parseSnapshotFromUrl, shortenUrl } from '../utils/share';
-import { backupKeyDiffers, deletedPurchaseOrdersFromBackup } from '../utils/purchaseOrderDeletion';
+import { backupKeyDiffers, deletedPurchaseOrdersFromBackup, purchaseOrderBackupFields, purchaseOrdersFromBackup } from '../utils/purchaseOrderDeletion';
 
 // Helper to convert Blob -> Base64 for JSON storage
 const urlToBase64 = async (url) => {
@@ -101,7 +101,7 @@ const CompanyDashboard = ({
   const {
     dataLoaded, dataLoadError,
     snapshots, setSnapshots,
-    pos, setPos, posSavedInBrowser,
+    pos, setPos, posSavedInBrowser, readPurchaseOrders,
     deletedPos, deletePurchaseOrder, restoreDeletedPurchaseOrder, replaceDeletedPurchaseOrders,
     settings, setSettings,
     vendors, setVendors,
@@ -172,7 +172,7 @@ const CompanyDashboard = ({
 
   const prepareDataPayload = () => ({
     version: 2, orgKey, companyName, exportedAt: new Date().toISOString(),
-    snapshots, pos, deletedPOs: deletedPos, settings, vendors, customers, cogs, websitePrices, skuDescriptions, outgoingOrders,
+    snapshots, ...purchaseOrderBackupFields(pos, deletedPos), settings, vendors, customers, cogs, websitePrices, skuDescriptions, outgoingOrders,
     internalOrders, invoices, websiteOrders, expenses, expenseCategories, cogsHistory, shipments, quotes, myCompany
   });
   prepareDataRef.current = prepareDataPayload;
@@ -197,7 +197,8 @@ const CompanyDashboard = ({
       setter(fileObj);
     };
 
-    await mergeArray(data.pos, pos, setPos);
+    const importedPos = purchaseOrdersFromBackup(data, pos, forceOverwrite);
+    if (importedPos !== undefined) await setPos(importedPos);
     // Recently deleted orders travel with every backup. A backup made before this
     // existed has no deletedPOs key and leaves the current list alone.
     const importedDeleted = deletedPurchaseOrdersFromBackup(data, deletedPos, forceOverwrite);
@@ -647,7 +648,7 @@ const CompanyDashboard = ({
                   onOpenVendors={() => { setParentTab('inventory'); setActiveTab('vendors'); }} />
               : <POView pos={pos} handleAddPO={handleAddPO} toggleReceivePO={toggleReceivePO} updateReceivedDate={updateReceivedDate} deletePO={deletePO} skuImages={skuImages} vendors={vendors} updatePOVendor={updatePOVendor} addVendor={addVendor} cogs={cogs} setCogs={setCogs} snapshots={snapshots} setSnapshots={setSnapshots} cogsHistory={cogsHistory} setCogsHistory={setCogsHistory} shipments={shipments} setShipments={setShipments} updatePOs={setPos} />
           )}
-          {parentTab === 'inventory' && activeTab === 'bot-drafts' && hasBotPoDrafts && <BotDraftsView pos={pos} deletedPos={deletedPos} updatePOs={setPos} vendors={vendors} myCompany={myCompany} documentStorageRootHandle={documentStorageRootHandle} orgKey={orgKey} />}
+          {parentTab === 'inventory' && activeTab === 'bot-drafts' && hasBotPoDrafts && <BotDraftsView readOrders={readPurchaseOrders} pos={pos} deletedPos={deletedPos} updatePOs={setPos} vendors={vendors} myCompany={myCompany} documentStorageRootHandle={documentStorageRootHandle} orgKey={orgKey} />}
           {parentTab === 'inventory' && activeTab === 'vendors' && <VendorManagerView vendors={vendors} updateVendors={setVendors} onBack={() => setActiveTab('settings')} />}
           {parentTab === 'inventory' && activeTab === 'reports' && has('reports') && <ReportsView leadTimeStats={leadTimeStats} onExportLeadTimeReport={handleExportLeadTimeAction} snapshots={snapshots} pos={pos} />}
 

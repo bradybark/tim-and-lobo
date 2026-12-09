@@ -30,7 +30,7 @@ export const PAYMENT_TERMS_OPTIONS = ['Due on Receipt', 'Net 15', 'Net 30', 'Net
 const NET_TERMS_PATTERN = /^Net ([1-9]\d{0,2})$/;
 const MAX_NET_DAYS = 365;
 const ITEM_FIELDS = new Set(['sku', 'description', 'qty', 'unitPrice']);
-const REQUEST_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{7,99}$/;
+export const REQUEST_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{7,99}$/;
 const MAX_QTY = 1_000_000;
 const MAX_PRICE = 1_000_000;
 
@@ -83,13 +83,13 @@ function validateShipTo(shipTo, dropShip, errors) {
   if (typeof shipTo.city !== 'string' || !shipTo.city.trim()) errors.push('shipTo.city is required.');
 }
 
-function isRealDate(value) {
+export function isRealDate(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const date = new Date(`${value}T00:00:00Z`);
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
-function isIsoTimestamp(value) {
+export function isIsoTimestamp(value) {
   return typeof value === 'string'
     && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(value)
     && !Number.isNaN(new Date(value).getTime());

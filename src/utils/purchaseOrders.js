@@ -34,7 +34,7 @@ export function createBlankPurchaseOrder(myCompany, orderDate = todayIso()) {
 // may hold the bare order, so read both shapes.
 export const deletedOrderRecord = (entry) => (entry && typeof entry === 'object' && entry.po && typeof entry.po === 'object' ? entry.po : entry);
 
-const numberKey = (value) => String(value ?? '').trim().toLocaleLowerCase();
+export const numberKey = (value) => String(value ?? '').trim().toLocaleLowerCase();
 
 // Every PO number that is taken, including numbers held by Recently deleted
 // orders, so a deleted order's number is never handed out again.
@@ -79,4 +79,32 @@ export function finalizeNewPurchaseOrder(newPO, id = Date.now()) {
     totalAmount: purchaseOrderTotal(newPO.items),
     documents: newPO.documents || [],
   };
+}
+
+export function getTermDays(termType, customDays) {
+  if (termType === 'Custom') return Number(customDays) || 0;
+  const match = termType?.match(/Net (\d+)/);
+  return match ? Number(match[1]) : 0;
+}
+
+export function invoiceDueDate(invoiceDate, termType, termDays) {
+  const date = new Date(invoiceDate);
+  if (Number.isNaN(date.getTime())) return '';
+  date.setUTCDate(date.getUTCDate() + getTermDays(termType, termDays));
+  return date.toISOString().slice(0, 10);
+}
+
+// The form can stay open while another tab attaches an invoice. Apply only
+// fields owned by the editor to the latest committed record.
+export function mergePurchaseOrderEdit(current, edited) {
+  const next = { ...current };
+  for (const key of [
+    'poNumber', 'vendorId', 'orderDate', 'items', 'notes', 'termType', 'termDays',
+    'isDropShip', 'dropShipRecipient', 'shipAddress', 'shipAddress2', 'shipCity',
+    'shipState', 'shipZip', 'shipCountry', 'shipPhone', 'billAddress', 'billAddress2',
+    'billCity', 'billState', 'billZip',
+  ]) {
+    if (Object.hasOwn(edited, key)) next[key] = edited[key];
+  }
+  return finalizeNewPurchaseOrder(next);
 }

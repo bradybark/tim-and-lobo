@@ -1,6 +1,6 @@
 // src/hooks/useInventoryData.js
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { createStore, get, promisifyRequest, set, setMany } from 'idb-keyval';
+import { createStore, get, getMany, promisifyRequest, set, setMany } from 'idb-keyval';
 import { toast } from 'sonner';
 import { getPoComponent } from '../utils/orgConfig';
 import { restorePurchaseOrder, softDeletePurchaseOrder } from '../utils/purchaseOrderDeletion';
@@ -338,6 +338,11 @@ export function useInventoryData(orgKey) {
     return () => clearTimeout(handler);
   }, [snapshots, pos, immediatePOWrites, settings, vendors, customers, cogs, websitePrices, skuDescriptions, outgoingOrders, internalOrders, invoices, websiteOrders, myCompany, expenses, expenseCategories, cogsHistory, shipments, quotes, orgKey, dataLoaded]);
 
+  const readPurchaseOrders = useCallback(async () => {
+    const [active, deleted] = await getMany([`${orgKey}_pos`, `${orgKey}_deletedPOs`], inventoryStore);
+    return { pos: active ?? initialPOs.current, deletedPos: deleted || [] };
+  }, [orgKey]);
+
   // Commit POs immediately. A delayed document attachment must merge into the
   // latest orders, including writes from another dashboard or browser window.
   // A function change also receives the stored Recently deleted list (read in the
@@ -515,7 +520,7 @@ export function useInventoryData(orgKey) {
     dataLoaded,
     dataLoadError,
     snapshots, setSnapshots,
-    pos, posSavedInBrowser, setPos: immediatePOWrites ? updatePurchaseOrders : setPos,
+    pos, posSavedInBrowser, readPurchaseOrders, setPos: immediatePOWrites ? updatePurchaseOrders : setPos,
     deletedPos, deletePurchaseOrder, restoreDeletedPurchaseOrder, replaceDeletedPurchaseOrders,
     settings, setSettings,
     vendors, setVendors,
