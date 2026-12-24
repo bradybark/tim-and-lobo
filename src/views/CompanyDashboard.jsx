@@ -12,6 +12,7 @@ import InventoryLogView from './InventoryLogView';
 import POView from './POView';
 import PurchaseOrderSystem from './PurchaseOrderSystem';
 import BotDraftsView from './BotDraftsView';
+import LoboOrderDraftsView from './LoboOrderDraftsView';
 import VendorManagerView from './VendorManagerView';
 import SettingsView from './SettingsView';
 import ReportsView from './ReportsView';
@@ -77,6 +78,8 @@ const CompanyDashboard = ({
   // VITE_ORG_CONFIG overrides the defaults without the botPoDrafts feature.
   const hasBotPoDrafts = orgKey === 'timothy' && poComponentType === 'PurchaseOrderSystem' && has('purchaseOrders');
 
+  const hasBotOrderDrafts = orgKey === 'lobo' && has('outgoingOrders') && has('botOrderDrafts');
+
   // Helper to get initial tab
   const getInitialTab = () => {
     if (has('inventoryLog')) return 'inventory';
@@ -84,18 +87,11 @@ const CompanyDashboard = ({
     return 'settings';
   };
 
-  // PARENT TABS: 'inventory' | 'outgoing'
+  // App keys InventoryProvider by organization, resetting both selections on switch.
   const [parentTab, setParentTab] = useState('inventory');
 
   // SUB TABS
   const [activeTab, setActiveTab] = useState(getInitialTab);
-
-  // Sync state if orgKey changes while mounted (unlikely but safe)
-  useEffect(() => {
-    if (!has('inventoryLog') && activeTab === 'inventory') {
-      setActiveTab(has('purchaseOrders') ? 'pos' : 'settings');
-    }
-  }, [orgKey]);
 
   // Consume Context
   const {
@@ -210,7 +206,7 @@ const CompanyDashboard = ({
     mergeObj(data.cogs, cogs, setCogs);
     mergeObj(data.websitePrices, websitePrices, setWebsitePrices);
     mergeObj(data.skuDescriptions, skuDescriptions, setSkuDescriptions);
-    mergeArray(data.outgoingOrders, outgoingOrders, setOutgoingOrders);
+    await mergeArray(data.outgoingOrders, outgoingOrders, setOutgoingOrders);
     mergeArray(data.internalOrders, internalOrders, setInternalOrders);
     mergeArray(data.invoices, invoices, setInvoices);
     mergeArray(data.websiteOrders, websiteOrders, setWebsiteOrders);
@@ -528,6 +524,7 @@ const CompanyDashboard = ({
   // Build outgoing tabs dynamically based on features
   const outgoingTabs = [
     has('outgoingOrders') && { id: 'outgoing', label: 'Outgoing Orders', icon: Box },
+    hasBotOrderDrafts && { id: 'order-drafts', label: 'Bot drafts', icon: Bot },
     has('internalOrders') && { id: 'internal', label: 'Internal Orders', icon: RefreshCw },
     has('websiteOrders') && { id: 'website', label: 'Website Orders', icon: Globe },
     hasOutgoingSection && { id: 'outgoing-reports', label: 'Reports', icon: BarChart3 },
@@ -579,9 +576,9 @@ const CompanyDashboard = ({
 
         {(hasOutgoingSection || hasQuotesSection) && (
           <div className="flex p-1 space-x-1 bg-gray-200 dark:bg-gray-800 rounded-xl w-fit max-w-full overflow-x-auto">
-            <button onClick={() => { setParentTab('inventory'); setActiveTab(has('inventoryLog') ? 'inventory' : 'pos'); }} className={`px-4 py-2 text-sm font-medium rounded-lg transition-all ${parentTab === 'inventory' ? 'bg-white dark:bg-gray-700 shadow text-gray-900 dark:text-white' : 'text-gray-500 hover:text-gray-700 dark:text-gray-400'}`}>Inventory</button>
+            <button onClick={() => { setParentTab('inventory'); setActiveTab(inventoryTabs[0].id); }} className={`px-4 py-2 text-sm font-medium rounded-lg transition-all ${parentTab === 'inventory' ? 'bg-white dark:bg-gray-700 shadow text-gray-900 dark:text-white' : 'text-gray-500 hover:text-gray-700 dark:text-gray-400'}`}>Inventory</button>
             {hasOutgoingSection && (
-              <button onClick={() => { setParentTab('outgoing'); setActiveTab(has('outgoingOrders') ? 'outgoing' : 'internal'); }} className={`px-4 py-2 text-sm font-medium rounded-lg transition-all ${parentTab === 'outgoing' ? 'bg-white dark:bg-gray-700 shadow text-gray-900 dark:text-white' : 'text-gray-500 hover:text-gray-700 dark:text-gray-400'}`}>Outgoing Orders</button>
+              <button onClick={() => { setParentTab('outgoing'); setActiveTab(outgoingTabs[0].id); }} className={`px-4 py-2 text-sm font-medium rounded-lg transition-all ${parentTab === 'outgoing' ? 'bg-white dark:bg-gray-700 shadow text-gray-900 dark:text-white' : 'text-gray-500 hover:text-gray-700 dark:text-gray-400'}`}>Outgoing Orders</button>
             )}
             {hasQuotesSection && (
               <button onClick={() => { setParentTab('quotes'); setActiveTab('quotes-list'); }} className={`flex items-center gap-1 px-4 py-2 text-sm font-medium rounded-lg transition-all ${parentTab === 'quotes' ? 'bg-white dark:bg-gray-700 shadow text-gray-900 dark:text-white' : 'text-gray-500 hover:text-gray-700 dark:text-gray-400'}`}><FileTextIcon className="w-4 h-4" /> Quotes</button>
@@ -653,6 +650,7 @@ const CompanyDashboard = ({
           {parentTab === 'inventory' && activeTab === 'reports' && has('reports') && <ReportsView leadTimeStats={leadTimeStats} onExportLeadTimeReport={handleExportLeadTimeAction} snapshots={snapshots} pos={pos} />}
 
           {parentTab === 'outgoing' && activeTab === 'outgoing' && has('outgoingOrders') && <OutgoingOrdersView liveBackup={liveBackup} autoBackup={autoBackup} outgoingOrders={outgoingOrders} setOutgoingOrders={setOutgoingOrders} customers={customers} cogs={cogs} settings={settings} companyLogo={companyLogo} documentStorageRootHandle={documentStorageRootHandle} orgKey={orgKey} />}
+          {parentTab === 'outgoing' && activeTab === 'order-drafts' && hasBotOrderDrafts && <LoboOrderDraftsView />}
           {parentTab === 'outgoing' && activeTab === 'internal' && has('internalOrders') && <InternalOrdersView internalOrders={internalOrders} setInternalOrders={setInternalOrders} invoices={invoices} setInvoices={setInvoices} customers={customers} cogs={cogs} settings={settings} />}
           {parentTab === 'outgoing' && activeTab === 'website' && has('websiteOrders') && <WebsiteOrdersView websiteOrders={websiteOrders} setWebsiteOrders={setWebsiteOrders} cogs={cogs} websitePrices={websitePrices} settings={settings} />}
           {parentTab === 'outgoing' && activeTab === 'outgoing-reports' && hasOutgoingSection && <OutgoingReportsView outgoingOrders={outgoingOrders} setOutgoingOrders={setOutgoingOrders} internalOrders={internalOrders} websiteOrders={websiteOrders} setWebsiteOrders={setWebsiteOrders} customers={customers} settings={settings} />}

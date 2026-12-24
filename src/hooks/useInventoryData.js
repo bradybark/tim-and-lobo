@@ -80,7 +80,7 @@ export function useInventoryData(orgKey) {
   const [skuDescriptions, setSkuDescriptions] = useState({});
   const [outgoingOrders, setOutgoingOrders] = useState([]);
   const [savedOutgoingOrders, setSavedOutgoingOrders] = useState([]);
-  const outgoingOrdersRef = useRef([]);
+  const initialOutgoingOrders = useRef([]);
   const [internalOrders, setInternalOrders] = useState([]);
   const [invoices, setInvoices] = useState([]);
   const [websiteOrders, setWebsiteOrders] = useState([]);
@@ -112,10 +112,6 @@ export function useInventoryData(orgKey) {
   // selected handle and incorrectly putting the UI back into reconnect-required.
   const documentStorageRevisionRef = useRef(0);
   useEffect(() => () => { documentStorageRevisionRef.current++; }, []);
-
-  useEffect(() => {
-    outgoingOrdersRef.current = outgoingOrders;
-  }, [outgoingOrders]);
 
   // 1. Load Data
   useEffect(() => {
@@ -197,7 +193,8 @@ export function useInventoryData(orgKey) {
         setWebsitePrices(savedWebsitePrices || {});
         setSkuDescriptions(savedSkuDescriptions || {});
         setSavedOutgoingOrders(savedOutgoing || []);
-        setOutgoingOrders((savedOutgoing === undefined ? seeds.outgoing : savedOutgoing) || []);
+        initialOutgoingOrders.current = (savedOutgoing === undefined ? seeds.outgoing : savedOutgoing) || [];
+        setOutgoingOrders(initialOutgoingOrders.current);
         setInternalOrders(savedInternal || []);
         setInvoices(savedInvoices || []);
         setWebsiteOrders(savedWebsiteOrders || []);
@@ -302,7 +299,7 @@ export function useInventoryData(orgKey) {
 
     const values = {
       snapshots, settings, vendors, customers, cogs, websitePrices, skuDescriptions,
-      outgoing: outgoingOrders, internal: internalOrders, invoices, websiteOrders, myCompany,
+      internal: internalOrders, invoices, websiteOrders, myCompany,
       expenses, expenseCategories, cogsHistory, shipments, quotes,
     };
     if (!immediatePOWrites) values.pos = pos;
@@ -319,7 +316,6 @@ export function useInventoryData(orgKey) {
       const now = new Date().toISOString();
       try {
         await setMany([...changes, [`${orgKey}_lastModifiedAt`, now]]);
-        if (changes.some(([key]) => key === `${orgKey}_outgoing`)) setSavedOutgoingOrders(values.outgoing);
         lastInventory.current = values;
         setLastModifiedAt(now);
       } catch (error) {
@@ -336,7 +332,7 @@ export function useInventoryData(orgKey) {
     }
     const handler = setTimeout(enqueueSave, 1000);
     return () => clearTimeout(handler);
-  }, [snapshots, pos, immediatePOWrites, settings, vendors, customers, cogs, websitePrices, skuDescriptions, outgoingOrders, internalOrders, invoices, websiteOrders, myCompany, expenses, expenseCategories, cogsHistory, shipments, quotes, orgKey, dataLoaded]);
+  }, [snapshots, pos, immediatePOWrites, settings, vendors, customers, cogs, websitePrices, skuDescriptions, internalOrders, invoices, websiteOrders, myCompany, expenses, expenseCategories, cogsHistory, shipments, quotes, orgKey, dataLoaded]);
 
   const readPurchaseOrders = useCallback(async () => {
     const [active, deleted] = await getMany([`${orgKey}_pos`, `${orgKey}_deletedPOs`], inventoryStore);
@@ -497,23 +493,42 @@ export function useInventoryData(orgKey) {
     }
   }, [orgKey]);
 
-  // 4. Helper Functions for Orders
-  const saveOutgoingOrder = useCallback(async (order) => {
-    const currentOrders = outgoingOrdersRef.current;
-    const exists = currentOrders.some(existingOrder => existingOrder.id === order.id);
-    const updatedOrders = exists
-      ? currentOrders.map(existingOrder => existingOrder.id === order.id ? order : existingOrder)
-      : [...currentOrders, order];
-
-    outgoingOrdersRef.current = updatedOrders;
-    setOutgoingOrders(updatedOrders);
-    await set(`${orgKey}_outgoing`, updatedOrders);
-    setSavedOutgoingOrders(updatedOrders);
+  const readOutgoingOrders = useCallback(async () => {
+    const stored = await get(`${orgKey}_outgoing`, inventoryStore);
+    return stored === undefined ? initialOutgoingOrders.current : stored;
   }, [orgKey]);
 
-  const deleteOutgoingOrder = useCallback((id) => {
-    setOutgoingOrders(prev => prev.filter(o => o.id !== id));
-  }, []);
+  // Serialize all outgoing edits and draft appends against the latest browser
+  // list. A delayed full-list autosave could undo another window's approval.
+  const updateOutgoingOrders = useCallback((change) => {
+    const committed = inventoryStore('readwrite', async store => {
+      const key = `${orgKey}_outgoing`;
+      const stored = await promisifyRequest(store.get(key));
+      const current = stored === undefined ? initialOutgoingOrders.current : stored;
+      const next = typeof change === 'function' ? change(current) : change;
+      if (!Array.isArray(next)) throw new Error('Expected a list of outgoing orders.');
+      const now = new Date().toISOString();
+      if (next !== current) {
+        store.put(next, key);
+        store.put(now, `${orgKey}_lastModifiedAt`);
+      }
+      await promisifyRequest(store.transaction);
+      setOutgoingOrders(next);
+      if (stored !== undefined || next !== current) setSavedOutgoingOrders(next);
+      if (next !== current) setLastModifiedAt(now);
+    });
+    committed.catch(() => toast.error('Chrome could not save the outgoing order changes.'));
+    return committed;
+  }, [orgKey]);
+
+  const saveOutgoingOrder = useCallback(order => updateOutgoingOrders(current =>
+    current.some(existing => existing.id === order.id)
+      ? current.map(existing => existing.id === order.id ? order : existing)
+      : [...current, order]
+  ), [updateOutgoingOrders]);
+
+  const deleteOutgoingOrder = useCallback(id =>
+    updateOutgoingOrders(current => current.filter(order => order.id !== id)), [updateOutgoingOrders]);
 
   return {
     orgKey,
@@ -530,7 +545,7 @@ export function useInventoryData(orgKey) {
     cogs, setCogs,
     websitePrices, setWebsitePrices,
     skuDescriptions, setSkuDescriptions,
-    outgoingOrders, setOutgoingOrders, savedOutgoingOrders,
+    outgoingOrders, setOutgoingOrders: updateOutgoingOrders, savedOutgoingOrders, readOutgoingOrders,
     internalOrders, setInternalOrders,
     invoices, setInvoices,
     websiteOrders, setWebsiteOrders,

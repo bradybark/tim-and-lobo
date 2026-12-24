@@ -390,27 +390,37 @@ export const getStoredDocumentFile = async (rootHandle, storageReference, reques
   return fileHandle.getFile();
 };
 
-// --- Bot PO drafts ---------------------------------------------------------
-// Bots drop draft purchase orders as JSON files into <org>/po-drafts/. The app
-// only reads that folder and, after the owner presses Approve or Reject, moves
-// the handled file into po-drafts/approved or po-drafts/rejected. It never
-// creates, edits or deletes any other file there.
-
+// --- Bot draft inboxes -----------------------------------------------------
+// Each inbox is read without creating directories. Only a decision creates an
+// archive folder, and only a verified, unchanged draft may leave the inbox.
 export const PO_DRAFTS_FOLDER = 'po-drafts';
+export const ORDER_DRAFTS_FOLDER = 'order-drafts';
 export const PO_DRAFT_DECISION_FOLDERS = ['approved', 'rejected'];
-const PO_DRAFT_READ_LIMIT_BYTES = 256 * 1024;
+const DRAFT_READ_LIMIT_BYTES = 256 * 1024;
 
 export const getPoDraftFolderPath = (rootHandle, orgKey) =>
   `${getOrganizationDocumentStoragePath(rootHandle, orgKey)}/${PO_DRAFTS_FOLDER}`;
 
-// Lists po-drafts/*.json. A missing folder is not an error (nothing to review).
+export const getOrderDraftFolderPath = (rootHandle, orgKey) =>
+  `${getOrganizationDocumentStoragePath(rootHandle, orgKey)}/${ORDER_DRAFTS_FOLDER}`;
+
+function checkOrderDraftOrg(orgKey) {
+  if (orgKey !== 'lobo') throw new Error('Customer order drafts are only available for Lobo.');
+}
+
+export const listPoDraftFiles = options => listDraftFiles(PO_DRAFTS_FOLDER, options);
+export const listOrderDraftFiles = async options => {
+  checkOrderDraftOrg(options.orgKey);
+  return listDraftFiles(ORDER_DRAFTS_FOLDER, options);
+};
+
 // Files over the size limit are reported without being read.
-export const listPoDraftFiles = async ({ rootHandle, orgKey }) => {
+const listDraftFiles = async (folder, { rootHandle, orgKey }) => {
   await ensurePermission(rootHandle, 'read', false);
   const organization = getOrganizationStorageFolder(orgKey);
   let directory;
   try {
-    directory = await walkDirectories(rootHandle, [organization, PO_DRAFTS_FOLDER], false);
+    directory = await walkDirectories(rootHandle, [organization, folder], false);
   } catch (error) {
     if (error?.name === 'NotFoundError') return { folderExists: false, files: [] };
     throw error;
@@ -424,7 +434,7 @@ export const listPoDraftFiles = async ({ rootHandle, orgKey }) => {
         name,
         size: file.size,
         lastModified: file.lastModified || null,
-        text: file.size > PO_DRAFT_READ_LIMIT_BYTES ? null : await file.text(),
+        text: file.size > DRAFT_READ_LIMIT_BYTES ? null : await file.text(),
       });
     } catch (error) {
       files.push({ name, size: 0, lastModified: null, text: null, readError: error?.message || 'The file could not be read.' });
@@ -434,20 +444,43 @@ export const listPoDraftFiles = async ({ rootHandle, orgKey }) => {
   return { folderExists: true, files };
 };
 
-// Moves a handled draft into approved/ or rejected/ without losing it: the
-// original text is copied and read back first, a small .result.json note is
-// written beside it, and the source is removed only if it is still unchanged.
-export const movePoDraftFile = async ({ rootHandle, orgKey, fileName, expectedText, decision, details = {} }) => {
-  if (!PO_DRAFT_DECISION_FOLDERS.includes(decision)) throw new Error('The decision must be approved or rejected.');
+export const movePoDraftFile = options => moveDraftFile(PO_DRAFTS_FOLDER, options);
+export const moveOrderDraftFile = async options => {
+  checkOrderDraftOrg(options.orgKey);
+  return moveDraftFile(ORDER_DRAFTS_FOLDER, options);
+};
+
+// Check before committing an order as well as when archiving the file. A bot
+// may have replaced the file while the owner was reviewing the card.
+export async function checkOrderDraftFile(options) {
+  checkOrderDraftOrg(options.orgKey);
+  await readReviewedDraft(ORDER_DRAFTS_FOLDER, options, false);
+}
+
+async function readReviewedDraft(folder, { rootHandle, orgKey, fileName, expectedText }, requestPermission) {
   if (!fileName || /[\\/]/.test(fileName)) throw new Error('Invalid draft file name.');
-  await ensurePermission(rootHandle, 'readwrite', true);
+  if (folder === ORDER_DRAFTS_FOLDER && !/\.json$/i.test(fileName)) throw new Error('Invalid draft file name.');
+  await ensurePermission(rootHandle, 'readwrite', requestPermission);
   const organization = getOrganizationStorageFolder(orgKey);
-  const source = await walkDirectories(rootHandle, [organization, PO_DRAFTS_FOLDER], false);
-  const sourceHandle = await source.getFileHandle(fileName);
-  const currentText = await (await sourceHandle.getFile()).text();
+  const source = await walkDirectories(rootHandle, [organization, folder], false);
+  const file = await (await source.getFileHandle(fileName)).getFile();
+  if (folder === ORDER_DRAFTS_FOLDER && (typeof expectedText !== 'string' || file.size > DRAFT_READ_LIMIT_BYTES)) {
+    throw new Error('Refresh and review this draft before deciding.');
+  }
+  const currentText = await file.text();
   if (typeof expectedText === 'string' && currentText !== expectedText) {
     throw new Error('The draft file changed after it was loaded. Refresh the list before deciding.');
   }
+  return { source, currentText };
+}
+
+// Moves a handled draft into approved/ or rejected/ without losing it: the
+// original text is copied and read back first, a small .result.json note is
+// written beside it, and the source is removed only if it is still unchanged.
+const moveDraftFile = async (folder, options) => {
+  const { fileName, decision, details = {} } = options;
+  if (!PO_DRAFT_DECISION_FOLDERS.includes(decision)) throw new Error('The decision must be approved or rejected.');
+  const { source, currentText } = await readReviewedDraft(folder, options, true);
 
   const destination = await getOrCreateDirectory(source, decision);
   const baseName = fileName.replace(/\.json$/i, '');
@@ -467,8 +500,16 @@ export const movePoDraftFile = async ({ rootHandle, orgKey, fileName, expectedTe
 
   try {
     const note = { schemaVersion: 1, decision, decidedAt: new Date().toISOString(), originalFile: fileName, ...details };
-    await writeFile(destination, noteName, new Blob([JSON.stringify(note, null, 2)], { type: 'application/json' }), true);
+    const noteText = JSON.stringify(note, null, 2);
+    await writeFile(destination, noteName, new Blob([noteText], { type: 'application/json' }), true);
+    if (folder === ORDER_DRAFTS_FOLDER) {
+      const savedNote = await readOptionalFile(destination, noteName);
+      if (!savedNote || await savedNote.text() !== noteText) {
+        throw new Error('Could not verify the draft decision note. The original was left in place.');
+      }
+    }
   } catch (error) {
+    if (folder === ORDER_DRAFTS_FOLDER) throw error;
     console.warn('Could not write the draft decision note', error);
   }
 
@@ -477,5 +518,5 @@ export const movePoDraftFile = async ({ rootHandle, orgKey, fileName, expectedTe
     throw new Error('The draft file changed while it was being moved. Refresh the list before deciding.');
   }
   await source.removeEntry(fileName);
-  return { movedTo: `${PO_DRAFTS_FOLDER}/${decision}/${destinationName}` };
+  return { movedTo: `${folder}/${decision}/${destinationName}` };
 };

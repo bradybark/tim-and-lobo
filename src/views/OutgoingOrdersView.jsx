@@ -10,6 +10,8 @@ import { toast } from 'sonner';
 import { useInventory } from '../context/InventoryContext';
 import CustomerSalesReportModal from '../components/CustomerSalesReportModal';
 import { getStoredDocumentFile, storeDocumentFile } from '../utils/documentStorage';
+import { createOutgoingOrderForm } from '../utils/outgoingOrders';
+import { escapeText } from '../utils/printablePurchaseOrder';
 import { findInvoiceNumberConflict, getNextInvoiceNumber } from '../utils/invoiceNumbers';
 import {
   createBackorderOrder,
@@ -66,32 +68,7 @@ const dataURLtoBlob = (dataurl) => {
 const OrderModal = ({ order, customers, allSkus, cogs, onClose, onSave, onPersist, companyLogo: propLogo, outgoingOrders, documentStorageRootHandle, orgKey }) => {
   const { myCompany, companyLogo: contextLogo, skuDescriptions } = useInventory();
   const companyLogo = propLogo || contextLogo;
-  const [formData, setFormData] = useState(() => ({
-    id: order?.id || Date.now(),
-    date: order?.date || new Date().toISOString().split('T')[0],
-    poNumber: order?.poNumber || '',
-    invoiceNumber: order?.invoiceNumber || '',
-    customerId: order?.customerId || '',
-    paymentTerms: order?.paymentTerms || 'Due on Receipt',
-    items: order?.items || [],
-    processingFee: order?.processingFee || 0,
-    shippingCost: order?.shippingCost || 0,
-    isPartnerShipping: order?.isPartnerShipping || false,
-    adjustment: order?.adjustment || 0,
-    adjustmentNote: order?.adjustmentNote || '',
-    tracking: order?.tracking || '',
-    shippingCompany: order?.shippingCompany || '',
-    isPaid: order?.isPaid || false,
-    filePO: order?.filePO || null,
-    fileInvoice: order?.fileInvoice || null,
-    filePOStorage: order?.filePOStorage || null,
-    fileInvoiceStorage: order?.fileInvoiceStorage || null,
-    parentOrderId: order?.parentOrderId || null,
-    rootOrderId: order?.rootOrderId || null,
-    isBackorder: order?.isBackorder || false,
-    backorderSequence: order?.backorderSequence || null,
-    backorderStatus: order?.backorderStatus || null,
-  }));
+  const [formData, setFormData] = useState(() => createOutgoingOrderForm(order));
 
   const storeUploadedDocument = async (file, kind) => {
     if (!documentStorageRootHandle) {
@@ -237,8 +214,8 @@ const OrderModal = ({ order, customers, allSkus, cogs, onClose, onSave, onPersis
     const docTitle = type === 'invoice' ? 'INVOICE' : 'ORDER CONFIRMATION';
     const docNumberLabel = type === 'invoice' ? 'INVOICE #' : 'PO / REF #';
 
-    const docNumber = type === 'invoice' ? invoiceNumber : formData.poNumber;
-    const poNumberHtml = type === 'invoice' ? `<div class="meta-row"><span class="meta-label">PO #:</span> <span>${formData.poNumber || ''}</span></div>` : '';
+    const docNumber = escapeText(type === 'invoice' ? invoiceNumber : formData.poNumber);
+    const poNumberHtml = type === 'invoice' ? `<div class="meta-row"><span class="meta-label">PO #:</span> <span>${escapeText(formData.poNumber || '')}</span></div>` : '';
 
     // Logic: Due Date Calculation (Simple Net X logic)
     // If 'Custom', we might need more logic but for now we follow the dropdowns (Net 15, 30, etc.)
@@ -270,7 +247,7 @@ const OrderModal = ({ order, customers, allSkus, cogs, onClose, onSave, onPersis
       const backorderedQuantity = getBackorderedQuantity(item);
       return `
         <tr style="border-bottom: 1px solid #eee;">
-            <td style="padding: 10px;">${item.sku}</td>
+            <td style="padding: 10px;">${escapeText(item.sku)}</td>
             <td style="padding: 10px;">${desc}</td>
             <td style="padding: 10px; text-align: right;">${orderedQuantity}</td>
             <td style="padding: 10px; text-align: right;">${shippedQuantity}</td>
@@ -378,8 +355,8 @@ const OrderModal = ({ order, customers, allSkus, cogs, onClose, onSave, onPersis
                 <div style="flex: 1; padding-right: 20px;">
                     ${formData.tracking || formData.shippingCompany ? `
                     <div style="background: #f9f9f9; padding: 15px; border-radius: 5px; border: 1px solid #eee; display: inline-block; min-width: 250px;">
-                        <h3 class="section-title" style="margin-top: 0; border-bottom: 1px solid #ddd; padding-bottom: 5px;">Tracking Information ${formData.shippingCompany ? `<span style="color: #ccc; margin: 0 8px;">|</span><span style="color: #666; font-weight: normal; text-transform: uppercase;">${formData.shippingCompany}</span>` : ''}</h3>
-                        ${formData.tracking ? `<p style="margin: 8px 0 0 0; font-size: 14px; font-weight: bold; color: #333;">${formData.tracking}</p>` : ''}
+                        <h3 class="section-title" style="margin-top: 0; border-bottom: 1px solid #ddd; padding-bottom: 5px;">Tracking Information ${formData.shippingCompany ? `<span style="color: #ccc; margin: 0 8px;">|</span><span style="color: #666; font-weight: normal; text-transform: uppercase;">${escapeText(formData.shippingCompany)}</span>` : ''}</h3>
+                        ${formData.tracking ? `<p style="margin: 8px 0 0 0; font-size: 14px; font-weight: bold; color: #333;">${escapeText(formData.tracking)}</p>` : ''}
                     </div>
                     ` : ''}
                 </div>
