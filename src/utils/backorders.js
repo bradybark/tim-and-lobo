@@ -22,8 +22,10 @@ export const createBackorderOrder = ({ sourceOrder, sequence }) => {
 
   if (items.length === 0) return null;
 
+  // Only the original order owns the bot request ID.
+  const { sourceRequestId: _request, createdBy: _bot, ...parent } = sourceOrder;
   return {
-    ...sourceOrder,
+    ...parent,
     id: `${rootOrderId}-backorder-${sequence}`,
     parentOrderId: sourceOrder.id,
     rootOrderId,

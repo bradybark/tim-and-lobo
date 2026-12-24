@@ -52,6 +52,7 @@ You can override the default organizations by providing a JSON string in `VITE_O
 | `reorderPlanner` | Reorder Planner tab             |
 | `reports`        | Reports tab (inventory section) |
 | `outgoingOrders` | Outgoing Orders section & tab   |
+| `botOrderDrafts` | [Lobo customer order drafts](docs/bot-lobo-order-drafts.md) under Outgoing Orders |
 | `internalOrders` | Internal Orders tab             |
 | `websiteOrders`  | Website Orders tab              |
 
@@ -63,7 +64,7 @@ VITE_ORG_CONFIG='[
     "name": "Lobo Tool Co.",
     "description": "Full inventory management",
     "themeColor": "#3b82f6",
-    "features": ["inventoryLog", "purchaseOrders", "reorderPlanner", "reports", "outgoingOrders", "internalOrders", "websiteOrders"],
+    "features": ["inventoryLog", "purchaseOrders", "reorderPlanner", "reports", "outgoingOrders", "botOrderDrafts", "internalOrders", "websiteOrders"],
     "poComponent": "POView"
   },
   {

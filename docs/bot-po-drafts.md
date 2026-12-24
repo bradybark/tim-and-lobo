@@ -158,8 +158,9 @@ says so and does nothing until the folder is reconnected.
 
 ## Out of scope
 
-Lobo purchase orders, outgoing orders, and any bot-side API. Bots read data from the app's
-existing Cloud Sync backup file, not from this feature.
+Lobo purchase orders and any bot-side API are outside this workflow. Lobo outgoing orders
+have a [separate customer order inbox](bot-lobo-order-drafts.md). Bots read data from the
+app's existing Cloud Sync backup file.
 
 ## If an approved PO is deleted later
 

@@ -13,6 +13,7 @@ const DEFAULT_ORGS = [
       'reorderPlanner',
       'reports',
       'outgoingOrders',
+      'botOrderDrafts',
       'internalOrders',
       'websiteOrders'
     ],
